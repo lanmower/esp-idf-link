@@ -23,6 +23,7 @@
 #include "freertos/semphr.h"
 #include "link_peer_endpoint_guard.h"
 #include "main.h"
+#include "ticker_join.h"
 
 static const ip4_addr_t LINK_DISCOVERY_MULTICAST_GROUP = {
     .addr = PP_HTONL(LWIP_MAKEU32(LINK_MCAST_OCTET_A, LINK_MCAST_OCTET_B,
@@ -310,28 +311,16 @@ int wifi_scan_best_bssid(const char* ssid, uint8_t out_best_bssid[6], uint8_t ch
         return 0;
     }
 
-    static int s_self_ap_skip_log = 0;
-    int best = -1;
-    int peers = 0;
+    TickerBssidRecord seen[MAX_RECORDS];
     for (uint16_t i = 0; i < n; ++i) {
-        if (have_own_ap_mac && memcmp(records[i].bssid, own_ap_mac, 6) == 0) {
-            if (s_self_ap_skip_log < 3) {
-                ESP_LOGI(TAG, "Scan: ignoring own AP " MACSTR " -- never yield to myself",
-                         MAC2STR(records[i].bssid));
-                s_self_ap_skip_log++;
-            }
-            continue;
-        }
-        peers++;
-        if (best < 0 || memcmp(records[i].bssid, records[best].bssid, 6) < 0) {
-            best = i;
-        }
+        memcpy(seen[i].bssid, records[i].bssid, 6);
+        seen[i].rssi = records[i].rssi;
     }
-    if (best < 0) {
+    const int peers = ticker_elect_lowest(seen, n, have_own_ap_mac ? own_ap_mac : nullptr, out_best_bssid);
+    if (peers == 0) {
         ESP_LOGI(TAG, "Scan: no eligible '%s' AP to elect (%u seen)", ssid, n);
         return 0;
     }
-    memcpy(out_best_bssid, records[best].bssid, 6);
     ESP_LOGI(TAG, "Scan: %d '%s' AP(s); lowest BSSID %02x:%02x:%02x:%02x:%02x:%02x",
              peers, ssid,
              out_best_bssid[0], out_best_bssid[1], out_best_bssid[2],
@@ -344,14 +333,18 @@ bool wifi_scan_for_ssid(const char* ssid) {
     return wifi_scan_best_bssid(ssid, bssid) > 0;
 }
 
-esp_err_t wifi_connect_sta(const char* ssid, const char* password) {
+esp_err_t wifi_connect_sta(const char* ssid, const char* password, const uint8_t* elected_bssid) {
     wifi_config_t cfg = {};
     strncpy((char*)cfg.sta.ssid, ssid, sizeof(cfg.sta.ssid) - 1);
     strncpy((char*)cfg.sta.password, password, sizeof(cfg.sta.password) - 1);
     cfg.sta.threshold.authmode = (strlen(password) == 0) ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK;
+    const TickerStaPin pin = ticker_sta_pin(elected_bssid);
+    cfg.sta.bssid_set = pin.set;
+    memcpy(cfg.sta.bssid, pin.bssid, 6);
 
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &cfg));
-    ESP_LOGI(TAG, "Connecting STA to '%s'", ssid);
+    ESP_LOGI(TAG, "Connecting STA to '%s' pinned=%d bssid=%02x:%02x:%02x:%02x:%02x:%02x", ssid,
+             pin.set ? 1 : 0, pin.bssid[0], pin.bssid[1], pin.bssid[2], pin.bssid[3], pin.bssid[4], pin.bssid[5]);
     g_sta_wanted = true;
     return esp_wifi_connect();
 }
@@ -1296,7 +1289,7 @@ static void wifi_supervisor_task(void* arg) {
                 xSemaphoreGive(ap_lock);
                 ensure_sta_started();
 #endif
-                wifi_connect_sta(ssid, "");
+                wifi_connect_sta(ssid, "", best);
                 igmp_reassert_countdown = 0;
                 wifi_join_link_multicast();
             }

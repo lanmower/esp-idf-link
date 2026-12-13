@@ -190,7 +190,7 @@ static bool join_ticker_during_hold(uint32_t hold_ms) {
         uint8_t bssid[kMacLen] = {0};
         if (wifi_scan_best_bssid("ticker", bssid) > 0) {
             ESP_LOGI(TAG, "Peer 'ticker' appeared during hold -- joining as STA");
-            wifi_connect_sta("ticker", "");
+            wifi_connect_sta("ticker", "", bssid);
             int wait = 0;
             while (!wifi_is_connected() && wait < JOIN_WAIT_TRIES) {
                 vTaskDelay(pdMS_TO_TICKS(500));
@@ -231,7 +231,7 @@ extern "C" void app_main() {
 
     if (matches > 0) {
         ESP_LOGI(TAG, "Found 'ticker' -- joining as STA");
-        wifi_connect_sta("ticker", "");
+        wifi_connect_sta("ticker", "", best_bssid);
         int wait = 0;
         while (!wifi_is_connected() && wait < 60) {
             vTaskDelay(pdMS_TO_TICKS(500));

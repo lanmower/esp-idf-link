@@ -60,3 +60,17 @@ Phase A / sidechain-pot-adc-top-clamp:
 - .github/workflows/build.yml | host-witness step | witness: gh run list --commit <pushed-sha>
 - build/link-idf-example.bin | CI build from the pushed SHA | witness: gh run view <build-run-id>
 - /dev/ttyUSB0 | one flash and Pi-side UDP 20813 pot0=127 verification | witness: esptool Hash of data verified, status JSON pot0=127, peers=1
+
+Phase A / ticker-bssid-pin-join:
+
+- main/ticker_join.h | pure lowest-BSSID election and STA join pin | witness: bash tools/ticker-bssid-pin-witness.sh
+- main/wifi_config.cpp | scan elects through ticker_elect_lowest; wifi_connect_sta pins the elected BSSID; AP-yield join passes its BSSID | witness: bash tools/ticker-bssid-pin-witness.sh
+- main/wifi_config.h | wifi_connect_sta takes the elected BSSID | witness: bash tools/ticker-bssid-pin-witness.sh
+- main/main.cpp | boot join and hold join pass their elected BSSID | witness: bash tools/ticker-bssid-pin-witness.sh
+- tools/ticker-bssid-pin-witness.cpp | host witness: two visible hosts elect the lowest, not the strongest; own AP never elected; join pinned | witness: bash tools/ticker-bssid-pin-witness.sh
+- tools/ticker-bssid-pin-parity.py | parity guard that fails on the unpinned source | witness: bash tools/ticker-bssid-pin-witness.sh
+- tools/ticker-bssid-pin-witness.sh | host witness runner | witness: bash tools/ticker-bssid-pin-witness.sh
+- .github/workflows/build.yml | host-witness step | witness: gh run list --commit <pushed-sha>
+- build/link-idf-example.bin | CI build from the pushed SHA | witness: gh run view <build-run-id>
+- two boards on one mesh | shared Link peer, serial lines show the joined or hosted BSSID | witness: console Link diag peers=1 on both boards with BSSID lines
+

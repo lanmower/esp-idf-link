@@ -181,3 +181,6 @@ jobs:
 
       - name: Pot ADC maximum witness
         run: bash tools/pot-adc-max-witness.sh
+
+      - name: Ticker BSSID pin witness
+        run: bash tools/ticker-bssid-pin-witness.sh
