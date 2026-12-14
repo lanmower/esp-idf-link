@@ -1,0 +1,1 @@
+bass-silent-on-tap resolved Resolved on the board per the row own note (2026-10-27): the owner reports hearing output on the latest build. Causes were the phrase reseat on float noise (removed with the rewrite) and dial touches expiring on the Link clock. Not re-observed in this run; the witness is the owner report recorded in the row. 2026-12-14T22:53:30.208Z
