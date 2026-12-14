@@ -1,0 +1,1 @@
+relay-g-relay-sock-write-only resolved Removed in 92b8c46 (relay: remove write-only g_relay_sock state). gm.grep for relay_wake_recv|g_relay_sock over main/ at HEAD ff763a6 = 0 matches. Firmware CI: gh run 42186634755 "Build success" on 92b8c46, which includes the earlier 113a4af. 2026-12-14T22:53:26.072Z
