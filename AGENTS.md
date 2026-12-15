@@ -32,12 +32,15 @@ Link checklist (both trees): App captureAppSessionState()/commitAppSessionState(
 
 Vendored Link is a checked-in FORK: components/link-esp/link patched copy (1506 files, no nested .git); git submodule update clobbers silently (stale .gitmodules removed; Dockerfile/setup.sh/build.yml don't init submodules); patches Socket.hpp, PeerGateways.hpp, UdpMessenger.hpp, Controller.hpp, Peers.hpp, Sessions.hpp (logging-only wifi_link_sess_note hook, LINK_SESS lines; tools/link-session-log-witness.sh) — re-apply on bump. Two API traps (host-compile, device-break): asio send_to(buffer, to, 0, ec) (flags AFTER endpoint, opposite Boost); PeerState::endpoint data member vs MeasurementService/PingResponder/Socket::endpoint() methods. Compiled asio is components/espressif__asio 1.32.0, not vendored 1.17.0 (errno 12/ENOMEM prints "Not enough space"); wire tempo is truncated int64 micros/beat (Tempo.hpp:52). Relay hook is the divergence: platforms/asio/Socket.hpp calls extern "C" wifi_link_multicast_forward(...) on every send -> wifi_config.cpp unicast-copies discovery datagrams across the SoftAP boundary; any bump must re-apply it (losing it = silent non-discovery), gated if (!g_ap_active) return; Socket::send retries failed send_to 3x, 1..8-tick backoff, logs ok/retry/attempt/giveup + errno (cfddf6d, 0a8760c).
 
-## Session admission, LINK_SESS and the TX buffer pool (series 4-7)
+## Session admission, LINK_SESS and the TX buffer pool (series 4-8)
 
-Hook `LINK_SESS_HOOK` (Sessions.hpp; default 0 on main). Experiment: workflow_dispatch input link_sess_experiment=true builds artifact ticker-firmware-<sha>-experiment (never committed); CMake sets LINK_SESS_HOOK=1 MEMP_STATS=1. Fail lines: 4 lwip (MEM_STATS off), 5 pingpong, 6 pools (used/max/err/avail), send (last giveup errno+dst), dump (esp_wifi_statis_dump; BUFFER row 1 = dynamic TX pool, max 128 = CONFIG_ESP32_WIFI_DYNAMIC_TX_BUFFER_NUM).
-peers=1 needs a completed Pi-session measurement. Formation, five cold boots, Pi side (s): s4 no hook 3/5 (85/127/72); s5 hook 1/5; s6a hook+lwIP 4/5 (14-17); s6b hook off 3/5 (20/77/21); s7 hook+pools 4/5 (14.2/16.0/17.5/16.1). Hook on/off span 1-4/5: not the cause.
-s7 boot 2 (43 fails, no formation): lwIP pools err=0 (netbuf high-water 11, netconn 15, udp_pcb 12). TX pool alloc 59 at +17.6 s, 120 at +21.4, 127-128 from +31 s; fail_fc 0 -> 1789 by +176 s; fail_oom 0. Giveups errno 12 (Pi unicast, discovery multicast). Formed boots' single fails: alloc 25, fail_fc 0.
-ENOMEM source: esp_wifi dynamic TX pool (inferred; call site not measured). Size unknown: exhausted at 128. Settle: sample alloc each 1 s in formed and failing boots, and per-source demand. Serial drops chars/lines: read intact keys.
+Hook `LINK_SESS_HOOK` (Sessions.hpp; default 0 on main). Experiment: workflow_dispatch link_sess_experiment=true -> artifact ticker-firmware-<sha>-experiment (never committed): LINK_SESS_HOOK=1, MEMP_STATS=1, 1 Hz TXS sampler. Fail kinds: 4 lwip, 5 pingpong, 6 pools, send, dump.
+Formation (Pi side, five boots): s4 3/5; s5 1/5; s6a 4/5; s6b 3/5; s7 4/5; s8 2/5 (15.4, 146.0 s). Hook on/off both 1-4/5: not the cause.
+TX pool = esp_wifi dynamic TX (BUFFER t=1, max 128). Kconfig range 1..128 (v6.1): 256 refused; runtime dynamic_tx_buf_num untested out of range; kept 128.
+s8: alloc ramps 0 -> 128 in 4-8 s; first fail 18-20 s in boots 1,3,5 at alloc 79-98. Freed rate = allocated rate (35-75/s): no leak; occupancy 127 at ~60/s = ~2 s per frame (near-empty ~0.1 s). Formed boots had the pool near 0 (boot 4 at 15 s; boot 3 at 141-152 s); boots 1,2,5 sat at 120-127.
+Pi wlan0 1 Hz: tx_dropped 31, tx_errors 0 at all 119 fails; tx_packets ~23/s; signal -82..-72 dBm. Driver exports no tx retry/failed: ACK retries unseen.
+RAM: internal largest-block floor ~36-40 KB in failing boots; ~0.5 KB heap per in-use buffer (rough), so 256 needs ~64 KB more.
+Open: ACK/retry or ESP-side latency? Serial drops chars: read intact keys.
 
 ## SoftAP multicast gap, and lwIP core context
 
