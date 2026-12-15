@@ -32,17 +32,12 @@ Link checklist (both trees): App captureAppSessionState()/commitAppSessionState(
 
 Vendored Link is a checked-in FORK: components/link-esp/link patched copy (1506 files, no nested .git); git submodule update clobbers silently (stale .gitmodules removed; Dockerfile/setup.sh/build.yml don't init submodules); patches Socket.hpp, PeerGateways.hpp, UdpMessenger.hpp, Controller.hpp, Peers.hpp, Sessions.hpp (logging-only wifi_link_sess_note hook, LINK_SESS lines; tools/link-session-log-witness.sh) — re-apply on bump. Two API traps (host-compile, device-break): asio send_to(buffer, to, 0, ec) (flags AFTER endpoint, opposite Boost); PeerState::endpoint data member vs MeasurementService/PingResponder/Socket::endpoint() methods. Compiled asio is components/espressif__asio 1.32.0, not vendored 1.17.0 (errno 12/ENOMEM prints "Not enough space"); wire tempo is truncated int64 micros/beat (Tempo.hpp:52). Relay hook is the divergence: platforms/asio/Socket.hpp calls extern "C" wifi_link_multicast_forward(...) on every send -> wifi_config.cpp unicast-copies discovery datagrams across the SoftAP boundary; any bump must re-apply it (losing it = silent non-discovery), gated if (!g_ap_active) return; Socket::send retries failed send_to 3x, 1..8-tick backoff, logs ok/retry/attempt/giveup + errno (cfddf6d, 0a8760c).
 
-## Session admission and LINK_SESS (series 4-6)
+## Session admission, LINK_SESS and the TX buffer pool (series 4-7)
 
-Sessions.hpp hook `LINK_SESS_HOOK` (default 0 = control build on main; set 1 to log). Kinds: 1 start, 2 complete (gdiff_us), 3 fail, 4 fail lwip (on_* = which lwIP stat groups are compiled; MEM_STATS is OFF here, so lwip_stats.mem is absent), 5 fail pingpong.
-peers=1 needs a completed Pi-session measurement (switch when ghost diff > 0.5 s). Five cold boots each, Pi-side formation (s):
-- s4 no hook, pre-logging: 3/5 at 85/127/72 s.
-- s5 hook: 1/5; boot 4 ESP-only peers=1 at 174.5 s, Pi 0.
-- s6a hook + lwIP fields (200140c): 4/5 at 15.2/16.8/14.2/16.7 s; boot 5 none.
-- s6b control, hook off (d87dc2b): 3/5 at 20.2/77.2/21.1 s; boots 2 and 4 ESP-only flaps (peers=1 at 63.5, 168.7, 178.5 s, each 5-10 s).
-Hook on and off both span 1/5 to 4/5: not the cause.
-s6a boot 5 (38 fails): ESP pong_tx_fail 0 -> 70 of 1351 pongs ("send_to: Not enough space"); ping_fail 0 -> 31; link/etharp/ip/udp memerr = 0 at every fail: not lwIP's counted pools. Heap low-water 42788 B at +34 s, same time as first pong failures.
-Source not named; settle with MEMP_STATS pool counts and esp_wifi TX buffer counts at each fail. Serial capture drops characters (mem_err read as meerr).
+Hook `LINK_SESS_HOOK` (Sessions.hpp; default 0 on main). Experiment: workflow_dispatch input link_sess_experiment=true builds artifact ticker-firmware-<sha>-experiment (never committed); CMake sets LINK_SESS_HOOK=1 MEMP_STATS=1. Fail lines: 4 lwip (MEM_STATS off), 5 pingpong, 6 pools (used/max/err/avail), send (last giveup errno+dst), dump (esp_wifi_statis_dump; BUFFER row 1 = dynamic TX pool, max 128 = CONFIG_ESP32_WIFI_DYNAMIC_TX_BUFFER_NUM).
+peers=1 needs a completed Pi-session measurement. Formation, five cold boots, Pi side (s): s4 no hook 3/5 (85/127/72); s5 hook 1/5; s6a hook+lwIP 4/5 (14-17); s6b hook off 3/5 (20/77/21); s7 hook+pools 4/5 (14.2/16.0/17.5/16.1). Hook on/off span 1-4/5: not the cause.
+s7 boot 2 (43 fails, no formation): lwIP pools err=0 (netbuf high-water 11, netconn 15, udp_pcb 12). TX pool alloc 59 at +17.6 s, 120 at +21.4, 127-128 from +31 s; fail_fc 0 -> 1789 by +176 s; fail_oom 0. Giveups errno 12 (Pi unicast, discovery multicast). Formed boots' single fails: alloc 25, fail_fc 0.
+ENOMEM source: esp_wifi dynamic TX pool (inferred; call site not measured). Size unknown: exhausted at 128. Settle: sample alloc each 1 s in formed and failing boots, and per-source demand. Serial drops chars/lines: read intact keys.
 
 ## SoftAP multicast gap, and lwIP core context
 
@@ -190,7 +185,7 @@ pot1 = note length (0..2), pot2 = velocity (0..1).
 
 ## ESP-IDF 6.x breaks absorbed, and comment sweep
 
-IDF 6.x breaks (each re-breaks on a bump): esp_netif_next() -> esp_netif_next_unsafe() (6.1, Link ScanIpIfAddrs.hpp); driver/adc.h removed -> hall_sensor_read() stub main/io_helpers.cpp; CONFIG_LWIP_PBUF_POOL_SIZE dropped. Comment sweep (INVARIANT 3): the 2026-10-11 "0 comments" count (82038c4, 5342086) is stale — new witnesses/headers carry comments; re-measure before quoting a number.
+IDF 6.x breaks (each re-breaks on a bump): esp_netif_next() -> esp_netif_next_unsafe() (6.1, Link ScanIpIfAddrs.hpp); driver/adc.h removed -> hall_sensor_read() stub main/io_helpers.cpp; CONFIG_LWIP_PBUF_POOL_SIZE dropped. Comment count: re-measure (2026-10-11 "0" is stale).
 
 ## mc-420 and the sibling trees
 
