@@ -32,9 +32,17 @@ Link checklist (both trees): App captureAppSessionState()/commitAppSessionState(
 
 Vendored Link is a checked-in FORK: components/link-esp/link patched copy (1506 files, no nested .git); git submodule update clobbers silently (stale .gitmodules removed; Dockerfile/setup.sh/build.yml don't init submodules); patches Socket.hpp, PeerGateways.hpp, UdpMessenger.hpp, Controller.hpp, Peers.hpp, Sessions.hpp (logging-only wifi_link_sess_note hook, LINK_SESS lines; tools/link-session-log-witness.sh) — re-apply on bump. Two API traps (host-compile, device-break): asio send_to(buffer, to, 0, ec) (flags AFTER endpoint, opposite Boost); PeerState::endpoint data member vs MeasurementService/PingResponder/Socket::endpoint() methods. Compiled asio is components/espressif__asio 1.32.0, not vendored 1.17.0 (errno 12/ENOMEM prints "Not enough space"); wire tempo is truncated int64 micros/beat (Tempo.hpp:52). Relay hook is the divergence: platforms/asio/Socket.hpp calls extern "C" wifi_link_multicast_forward(...) on every send -> wifi_config.cpp unicast-copies discovery datagrams across the SoftAP boundary; any bump must re-apply it (losing it = silent non-discovery), gated if (!g_ap_active) return; Socket::send retries failed send_to 3x, 1..8-tick backoff, logs ok/retry/attempt/giveup + errno (cfddf6d, 0a8760c).
 
-## Session admission (2026-12-15, LINK_SESS build, 5 cold boots)
+## Session admission and LINK_SESS (series 4-6)
 
-peers=1 needs a completed measurement of the Pi session: Sessions.hpp handleSuccessfulMeasurement switches when the host-ghost difference exceeds 0.5 s. One boot of five completed one (+169 s); the ESP fell back to peers=0 after 3 s and the Pi stayed peers=0. Failed measurements never finish: 20-60 of the 100 data points, pongerr "send_to: Not enough space" (ENOMEM), heap >=51 KB. Series 4 (no hook) shows the same ENOMEM. Candidate: ENOMEM starves the data points; unproven. Next: log lwIP mem and link stats at each measure fail.
+Sessions.hpp hook `LINK_SESS_HOOK` (default 0 = control build on main; set 1 to log). Kinds: 1 start, 2 complete (gdiff_us), 3 fail, 4 fail lwip (on_* = which lwIP stat groups are compiled; MEM_STATS is OFF here, so lwip_stats.mem is absent), 5 fail pingpong.
+peers=1 needs a completed Pi-session measurement (switch when ghost diff > 0.5 s). Five cold boots each, Pi-side formation (s):
+- s4 no hook, pre-logging: 3/5 at 85/127/72 s.
+- s5 hook: 1/5; boot 4 ESP-only peers=1 at 174.5 s, Pi 0.
+- s6a hook + lwIP fields (200140c): 4/5 at 15.2/16.8/14.2/16.7 s; boot 5 none.
+- s6b control, hook off (d87dc2b): 3/5 at 20.2/77.2/21.1 s; boots 2 and 4 ESP-only flaps (peers=1 at 63.5, 168.7, 178.5 s, each 5-10 s).
+Hook on and off both span 1/5 to 4/5: not the cause.
+s6a boot 5 (38 fails): ESP pong_tx_fail 0 -> 70 of 1351 pongs ("send_to: Not enough space"); ping_fail 0 -> 31; link/etharp/ip/udp memerr = 0 at every fail: not lwIP's counted pools. Heap low-water 42788 B at +34 s, same time as first pong failures.
+Source not named; settle with MEMP_STATS pool counts and esp_wifi TX buffer counts at each fail. Serial capture drops characters (mem_err read as meerr).
 
 ## SoftAP multicast gap, and lwIP core context
 
@@ -213,4 +221,4 @@ Verified against current main/; facts formerly carried as code comments.
 - Phase lock: midi-f8-capture.py and link-phase-probe.py --no-midi over the same 60 s; analyse with tools/link-phase-analyse.py (circular centre; LOCKED = stdev < 1 ms and no 5 s centre step > 0.05 pulse). Host beat residual <= 0.3 ms; the F8-to-grid steps are ESP-side, 1-3.5 ms at 174 BPM, mostly ~35 s after a tempo change. Locked in 2 of 11 runs before 4057302 and 0 of 8 after (not significant). Unconfirmed candidate: log_drain (4057302) and link_diag (dc1921e) at priority 2, time-sliced with the Link task every 10 ms; the fix would be priority 1. Not built.
 - Stall fix 4057302 holds: HEAD runs show 0 F8 gaps over 20 ms; pre-fix builds show 2-33 gaps, up to 116 ms.
 
-- Link measurement pacing (2026-11-13): a 60 s console window showed pingtx +12 in 55 s (4.58 s/ping), rtt_n +6 (9.17 s/pong), pingfail=0 and Link send fail/giveup=0; after switching AsioTimer to steady_timer a second 60 s window still showed pingtx +13 in 55 s (4.23 s/ping), so Asio's timer clock was not the cause. ESP_PLATFORM AsioTimer now uses an esp_timer one-shot posted to the Link io_service; host builds keep asio::steady_timer. Witness: tools/link-measurement-timer-witness.sh; parity fails on old source with 8 PARITY FAIL lines.
+- Link measurement pacing (2026-11-13): ~4.2-4.6 s/ping, not Asio's timer clock (steady_timer swap changed nothing); ESP_PLATFORM AsioTimer = esp_timer one-shot posted to the io_service. Witness: tools/link-measurement-timer-witness.sh.
