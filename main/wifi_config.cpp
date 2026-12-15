@@ -590,6 +590,8 @@ extern "C" void wifi_link_sess_note(unsigned kind, const unsigned char* sessionI
     case 1: ESP_LOGI("LINK_SESS", "measure start session=%s current=%s heap=%u", session, current, heap); break;
     case 2: ESP_LOGI("LINK_SESS", "measure complete session=%s current=%s gdiff_us=%lld heap=%u", session, current, detail, heap); break;
     case 3: ESP_LOGI("LINK_SESS", "measure fail session=%s current=%s heap=%u", session, current, heap); break;
+    case 4: ESP_LOGI("LINK_SESS", "measure fail lwip session=%s mem_err=%u mem_avail=%u mem_used=%u mem_max=%u link_memerr=%u link_drop=%u ip_memerr=%u ip_drop=%u udp_memerr=%u udp_xmit=%u", session, (unsigned)lwip_stats.mem.err, (unsigned)lwip_stats.mem.avail, (unsigned)lwip_stats.mem.used, (unsigned)lwip_stats.mem.max, (unsigned)lwip_stats.link.memerr, (unsigned)lwip_stats.link.drop, (unsigned)lwip_stats.ip.memerr, (unsigned)lwip_stats.ip.drop, (unsigned)lwip_stats.udp.memerr, (unsigned)lwip_stats.udp.xmit); break;
+    case 5: ESP_LOGI("LINK_SESS", "measure fail pingpong session=%s ping_tx=%u ping_fail=%u pong_rx=%u pong_tx=%u pong_tx_fail=%u pts_last=%u pts_max=%u", session, (unsigned)g_link_msr_pings, (unsigned)g_link_msr_ping_fail, (unsigned)g_link_msr_match, (unsigned)g_link_pong_tx, (unsigned)g_link_pong_tx_fail, (unsigned)g_link_msr_fail_pts_last, (unsigned)g_link_msr_fail_pts_max); break;
     default: break;
     }
 }

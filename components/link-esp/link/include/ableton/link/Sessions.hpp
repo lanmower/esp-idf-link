@@ -24,7 +24,16 @@
 #include <ableton/link/Timeline.hpp>
 #include <cstdint>
 
+#ifndef LINK_SESS_HOOK
+#define LINK_SESS_HOOK 1
+#endif
+
+#if LINK_SESS_HOOK
 extern "C" void wifi_link_sess_note(unsigned kind, const std::uint8_t* sessionId, const std::uint8_t* currentId, long long detail);
+#define LINK_SESS_NOTE(kind, sid, cur, detail) wifi_link_sess_note((kind), (sid), (cur), (detail))
+#else
+#define LINK_SESS_NOTE(kind, sid, cur, detail) ((void)0)
+#endif
 
 namespace ableton
 {
@@ -128,7 +137,7 @@ private:
       // mark that a session is in progress by clearing out the
       // session's timestamp
       session.measurement.timestamp = {};
-      wifi_link_sess_note(1, session.sessionId.data(), mCurrent.sessionId.data(), 0);
+      LINK_SESS_NOTE(1, session.sessionId.data(), mCurrent.sessionId.data(), 0);
       mMeasure(std::move(peer), MeasurementResultsHandler{*this, session.sessionId});
     }
   }
@@ -144,7 +153,7 @@ private:
 
     if (mCurrent.sessionId == id)
     {
-      wifi_link_sess_note(2, id.data(), mCurrent.sessionId.data(), 0);
+      LINK_SESS_NOTE(2, id.data(), mCurrent.sessionId.data(), 0);
       mCurrent.measurement = std::move(measurement);
       mCallback(mCurrent);
     }
@@ -164,7 +173,7 @@ private:
         range.first->measurement = std::move(measurement);
         // If session times too close - fall back to session id order
         const auto ghostDiff = newGhost - curGhost;
-        wifi_link_sess_note(2, id.data(), mCurrent.sessionId.data(), static_cast<long long>(ghostDiff.count()));
+        LINK_SESS_NOTE(2, id.data(), mCurrent.sessionId.data(), static_cast<long long>(ghostDiff.count()));
         if (ghostDiff > SESSION_EPS
             || (std::abs(ghostDiff.count()) < SESSION_EPS.count()
                  && id < mCurrent.sessionId))
@@ -186,7 +195,7 @@ private:
       }
       else
       {
-        wifi_link_sess_note(2, id.data(), mCurrent.sessionId.data(), 0);
+        LINK_SESS_NOTE(2, id.data(), mCurrent.sessionId.data(), 0);
       }
     }
   }
@@ -209,7 +218,9 @@ private:
     using namespace std;
 
     debug(mIo->log()) << "Session " << id << " measurement failed.";
-    wifi_link_sess_note(3, id.data(), mCurrent.sessionId.data(), 0);
+    LINK_SESS_NOTE(3, id.data(), mCurrent.sessionId.data(), 0);
+    LINK_SESS_NOTE(4, id.data(), mCurrent.sessionId.data(), 0);
+    LINK_SESS_NOTE(5, id.data(), mCurrent.sessionId.data(), 0);
 
     // if we failed to measure for our current session, schedule a
     // retry in the future. Otherwise, remove the session from our set

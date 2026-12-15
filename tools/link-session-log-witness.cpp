@@ -37,6 +37,18 @@ std::string hex8(const std::uint8_t* id)
     return out;
 }
 
+const char* eventName(unsigned kind)
+{
+    switch (kind)
+    {
+    case 1: return "measure start";
+    case 2: return "measure complete";
+    case 3: return "measure fail";
+    case 4: return "measure fail lwip";
+    default: return "measure fail pingpong";
+    }
+}
+
 ableton::link::SessionId makeId(std::uint8_t byte)
 {
     ableton::link::NodeIdArray bytes{};
@@ -126,7 +138,7 @@ using TestSessions = ableton::link::Sessions<FakePeers, FakeMeasure, FakeJoin, F
 
 extern "C" void wifi_link_sess_note(unsigned kind, const std::uint8_t* sessionId, const std::uint8_t* currentId, long long detail)
 {
-    const char* event = kind == 1 ? "measure start" : (kind == 2 ? "measure complete" : "measure fail");
+    const char* event = eventName(kind);
     char line[200];
     if (kind == 2)
     {
@@ -154,17 +166,24 @@ int main()
     TestSessions sessions{init, ableton::util::Injected<FakePeers>{FakePeers{}}, FakeMeasure{}, FakeJoin{},
         ableton::util::Injected<FakeIo>{FakeIo{}}, FakeClock{}};
 
+    std::printf("LINK_SESS_HOOK=%d\n", LINK_SESS_HOOK);
     sessions.sawSessionTimeline(firstPeer, timeline);
     gPendingMeasurement(GhostXForm{});
     sessions.sawSessionTimeline(secondPeer, timeline);
     gPendingMeasurement(GhostXForm{1.0, std::chrono::microseconds{250000}});
 
+#if LINK_SESS_HOOK
     const std::vector<std::string> expected = {
         "LINK_SESS measure start session=bbbbbbbbbbbbbbbb current=aaaaaaaaaaaaaaaa heap=stub",
         "LINK_SESS measure fail session=bbbbbbbbbbbbbbbb current=aaaaaaaaaaaaaaaa heap=stub",
+        "LINK_SESS measure fail lwip session=bbbbbbbbbbbbbbbb current=aaaaaaaaaaaaaaaa heap=stub",
+        "LINK_SESS measure fail pingpong session=bbbbbbbbbbbbbbbb current=aaaaaaaaaaaaaaaa heap=stub",
         "LINK_SESS measure start session=cccccccccccccccc current=aaaaaaaaaaaaaaaa heap=stub",
         "LINK_SESS measure complete session=cccccccccccccccc current=aaaaaaaaaaaaaaaa gdiff_us=250000 heap=stub",
     };
+#else
+    const std::vector<std::string> expected{};
+#endif
     const bool linesOk = gSessLines == expected;
     const bool policyOk = gJoinCount == 0;
     std::printf("session log lines: %zu of %zu expected match: %s\n", gSessLines.size(), expected.size(), linesOk ? "yes" : "no");
