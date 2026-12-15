@@ -145,7 +145,7 @@ struct Measurement
 
       wifi_link_msr_rx(header.messageType,
         static_cast<unsigned>(std::distance(messageBegin, messageEnd)));
-#if LINK_SESS_HOOK
+#if LINK_SESS_HOOK && !LINK_SESS_NO_MSRPORT
       wifi_link_msr_rx_port(mSocket.endpoint().port());
 #endif
 

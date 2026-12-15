@@ -867,6 +867,9 @@ static void sess_fail_log_task(void*) {
 }
 
 static void sess_fail_snapshot() {
+#if LINK_SESS_NO_FAILLOG
+    return;
+#endif
     if (!s_sess_fail_q) {
         s_sess_fail_q = xQueueCreate(16, sizeof(SessFailSnap));
         if (!s_sess_fail_q) return;
@@ -973,6 +976,9 @@ void rxp_log(const char* tag) {
 
 extern "C" esp_err_t __wrap_esp_wifi_internal_reg_rxcb(wifi_interface_t ifx, RxCb fn)
 {
+#if LINK_SESS_NO_RXTRAMP
+    return __real_esp_wifi_internal_reg_rxcb(ifx, fn);
+#endif
     if (ifx != WIFI_IF_STA) return __real_esp_wifi_internal_reg_rxcb(ifx, fn);
     s_rxp_sta_orig = fn;
     return __real_esp_wifi_internal_reg_rxcb(ifx, fn ? rxp_sta_trampoline : nullptr);

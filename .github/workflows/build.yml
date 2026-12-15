@@ -15,7 +15,7 @@ on:
         type: string
         default: ""
       bisect_off:
-        description: "Hook bisect, comma list to disable: dump (1 Hz console dump), txdcb (TX-done registration), txwrap (per-frame TX wrapper)"
+        description: "Hook bisect, comma list to disable: dump (1 Hz console dump), txdcb (TX-done registration), txwrap (per-frame TX wrapper), rxtramp (RX trampoline), msrport (measurement RX-port tally), faillog (fail-log task)"
         type: string
         default: ""
 
