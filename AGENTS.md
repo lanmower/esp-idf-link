@@ -34,12 +34,12 @@ Vendored Link is a checked-in FORK: components/link-esp/link patched copy (1506 
 
 ## Session admission, LINK_SESS and the TX buffer pool (series 4-9)
 
-Hook `LINK_SESS_HOOK` (Sessions.hpp; default 0 on main). Experiment: workflow_dispatch link_sess_experiment=true -> artifact ticker-firmware-<sha>-experiment (never committed): LINK_SESS_HOOK=1, MEMP_STATS=1, --wrap esp_wifi_internal_tx(_by_ref), 1 Hz TXS (alloc) and TXD (send-to-TX-done). Fail kinds: 4 lwip, 5 pingpong, 6 pools, send, dump.
-Formation, five cold boots, Pi side (s): s4 3/5; s5 1/5; s6a 4/5; s6b 3/5; s7 4/5; s8 2/5; s9 5/5 (14.2, 14.6, 14.2, 14.6, 88.2). Hook on/off both 1-4/5: not the cause.
-TX pool = esp_wifi dynamic TX (BUFFER t=1, max 128). Kconfig range 1..128: 256 refused; kept 128.
-s8: alloc ramps 0 -> 128 in 4-8 s; first fail 18-20 s at alloc 79-98. Freed rate = allocated rate (35-75/s): occupancy 127 at ~60/s ~ 2 s per frame, near-empty ~0.1 s. Pi tx_dropped 31, tx_errors 0 at all fails; no tx retry counters on this driver.
-s9 TX-done: the callback fires about once per send, but its pointer never equals the sent buffer (0/214) and its length differs: no per-frame pairing, no send-to-done distribution. Next: FIFO pairing per class with a length rule.
-RAM: internal largest-block floor ~36-40 KB in failing boots; ~0.5 KB heap per in-use buffer (rough): 256 needs ~64 KB more.
+Hook `LINK_SESS_HOOK` (Sessions.hpp; default 0 on main). Experiment artifact (workflow_dispatch link_sess_experiment=true, never committed): LINK_SESS_HOOK=1, MEMP_STATS=1, --wrap esp_wifi_internal_tx(_by_ref), TXS/TXD.
+Formation, 5 cold boots, Pi side (s): s4 3/5; s5 1/5; s6a 4/5; s6b 3/5; s7 4/5; s8 2/5; s9 5/5 (14.2-88.2). Production (no hook, 2026-12-15): 5/10 at 23.1-29.8 s; fails peers=0 to 180 s.
+TX pool = esp_wifi dynamic TX (max 128; Kconfig 1..128). Occupancy tracks completion latency, not a leak. s9 TX-done pointer never matches the sent buffer: no per-frame pairing.
+Timers: first join = measure 8.6 -> 13 s, then peers=1. Sessions.hpp:206 30 s remeasure fires +30.0 s after a switch only (not first join). STA wait main.cpp:236 never reached. IGMP 30 s (wifi_config.cpp:1541) not a gate. No constant gives 23-30 s.
+s9 boot 5 (failing, ESP log): measure ok 13.96 s, then 40+ fails of session 497b, 3-6 s each, retries within 1 s (not 30 s). pong_rx stuck at 57. Pools flat, ports match, Pi wlan0 unicast both ways, lwIP link_drop 0: frames on air; loss after lwIP (unconfirmed).
+Open: production 23-30 s path unlogged. Settle: experiment build, failing boot + Pi capture, count WiFi RX to 192.168.4.19 vs measure-socket receives.
 
 ## SoftAP multicast gap, and lwIP core context
 
