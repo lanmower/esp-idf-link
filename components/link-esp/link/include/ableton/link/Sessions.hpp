@@ -221,6 +221,7 @@ private:
     LINK_SESS_NOTE(3, id.data(), mCurrent.sessionId.data(), 0);
     LINK_SESS_NOTE(4, id.data(), mCurrent.sessionId.data(), 0);
     LINK_SESS_NOTE(5, id.data(), mCurrent.sessionId.data(), 0);
+    LINK_SESS_NOTE(6, id.data(), mCurrent.sessionId.data(), 0);
 
     // if we failed to measure for our current session, schedule a
     // retry in the future. Otherwise, remove the session from our set

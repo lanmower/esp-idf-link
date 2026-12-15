@@ -14,6 +14,9 @@ needles = [
     "measure complete session=%s current=%s gdiff_us=%lld heap=%u",
     "measure fail session=%s current=%s heap=%u",
     "measure fail lwip session=%s on_mem=%d",
+    "measure fail pools seq=%u",
+    "measure fail send seq=%u giveup_errno=%u",
+    "measure fail dump seq=%u",
     "measure fail pingpong session=%s ping_tx=%u",
 ]
 for needle in needles:

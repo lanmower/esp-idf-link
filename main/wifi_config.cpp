@@ -21,6 +21,8 @@
 #include <esp_system.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/queue.h"
+#include <stdio.h>
 #include "freertos/semphr.h"
 #include "link_peer_endpoint_guard.h"
 #include "main.h"
@@ -570,6 +572,92 @@ extern "C" void wifi_link_msr_rx(unsigned mtype, unsigned len)
     g_link_msr_rx_last_len = len;
 }
 
+#if LINK_SESS_HOOK
+#if !MEMP_STATS
+#error "LINK_SESS_HOOK needs MEMP_STATS=1 for the lwIP pool counts"
+#endif
+
+struct SessFailSnap {
+    uint32_t seq;
+    uint32_t heap;
+    uint32_t heapMin;
+    uint32_t intFree;
+    uint32_t intLargest;
+    uint32_t pongFail;
+    uint32_t sendAttemptFail;
+    uint32_t sendGiveup;
+    uint32_t giveupErrno;
+    uint32_t giveupIp;
+    uint32_t giveupPort;
+    uint32_t pool[7][4];
+};
+
+static const char* const kSessPoolNames[7] = {"netbuf", "netconn", "pbuf", "pbuf_pool", "udp_pcb", "tcpip_api", "tcpip_inpkt"};
+static QueueHandle_t s_sess_fail_q = NULL;
+static uint32_t s_sess_fail_seq = 0;
+static uint32_t s_sess_giveup_errno = 0;
+static uint32_t s_sess_giveup_ip = 0;
+static uint32_t s_sess_giveup_port = 0;
+
+static void sess_pool_snapshot(SessFailSnap* s) {
+    static const unsigned kPoolIds[7] = {MEMP_NETBUF, MEMP_NETCONN, MEMP_PBUF, MEMP_PBUF_POOL,
+                                         MEMP_UDP_PCB, MEMP_TCPIP_MSG_API, MEMP_TCPIP_MSG_INPKT};
+    for (int i = 0; i < 7; i++) {
+        const struct stats_mem* m = lwip_stats.memp[kPoolIds[i]];
+        if (m) {
+            s->pool[i][0] = m->used;
+            s->pool[i][1] = m->max;
+            s->pool[i][2] = m->err;
+            s->pool[i][3] = m->avail;
+        }
+    }
+}
+
+static void sess_fail_log_task(void*) {
+    SessFailSnap s;
+    for (;;) {
+        if (xQueueReceive(s_sess_fail_q, &s, portMAX_DELAY) != pdTRUE) continue;
+        char line[320];
+        int n = snprintf(line, sizeof line, "measure fail pools seq=%u", (unsigned)s.seq);
+        for (int i = 0; i < 7 && n > 0 && n < (int)sizeof line; i++) {
+            n += snprintf(line + n, sizeof line - (size_t)n, " %s=%u/%u/%u/%u", kSessPoolNames[i],
+                          (unsigned)s.pool[i][0], (unsigned)s.pool[i][1], (unsigned)s.pool[i][2], (unsigned)s.pool[i][3]);
+        }
+        ESP_LOGI("LINK_SESS", "%s", line);
+        ESP_LOGI("LINK_SESS", "measure fail send seq=%u giveup_errno=%u giveup_dst=%u.%u.%u.%u:%u attempt_fail=%u giveup=%u pong_fail=%u int_free=%u int_largest=%u heap=%u heap_min=%u",
+                 (unsigned)s.seq, (unsigned)s.giveupErrno,
+                 (unsigned)((s.giveupIp >> 24) & 0xFF), (unsigned)((s.giveupIp >> 16) & 0xFF),
+                 (unsigned)((s.giveupIp >> 8) & 0xFF), (unsigned)(s.giveupIp & 0xFF), (unsigned)s.giveupPort,
+                 (unsigned)s.sendAttemptFail, (unsigned)s.sendGiveup, (unsigned)s.pongFail,
+                 (unsigned)s.intFree, (unsigned)s.intLargest, (unsigned)s.heap, (unsigned)s.heapMin);
+        ESP_LOGI("LINK_SESS", "measure fail dump seq=%u", (unsigned)s.seq);
+        esp_wifi_statis_dump(0xffffffffu);
+    }
+}
+
+static void sess_fail_snapshot() {
+    if (!s_sess_fail_q) {
+        s_sess_fail_q = xQueueCreate(16, sizeof(SessFailSnap));
+        if (!s_sess_fail_q) return;
+        xTaskCreate(sess_fail_log_task, "sess_fail_log", 6144, NULL, 1, NULL);
+    }
+    SessFailSnap s = {};
+    s.seq = ++s_sess_fail_seq;
+    s.heap = esp_get_free_heap_size();
+    s.heapMin = esp_get_minimum_free_heap_size();
+    s.intFree = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    s.intLargest = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL);
+    s.pongFail = g_link_pong_tx_fail;
+    s.sendAttemptFail = g_link_send_fail_attempt;
+    s.sendGiveup = g_link_send_giveup;
+    s.giveupErrno = s_sess_giveup_errno;
+    s.giveupIp = s_sess_giveup_ip;
+    s.giveupPort = s_sess_giveup_port;
+    sess_pool_snapshot(&s);
+    xQueueSend(s_sess_fail_q, &s, 0);
+}
+#endif
+
 static void format_session_id8(char* out, const unsigned char* id)
 {
     static const char hex[] = "0123456789abcdef";
@@ -615,6 +703,9 @@ extern "C" void wifi_link_sess_note(unsigned kind, const unsigned char* sessionI
         break;
     }
     case 5: ESP_LOGI("LINK_SESS", "measure fail pingpong session=%s ping_tx=%u ping_fail=%u pong_rx=%u pong_tx=%u pong_tx_fail=%u pts_last=%u pts_max=%u", session, (unsigned)g_link_msr_pings, (unsigned)g_link_msr_ping_fail, (unsigned)g_link_msr_match, (unsigned)g_link_pong_tx, (unsigned)g_link_pong_tx_fail, (unsigned)g_link_msr_fail_pts_last, (unsigned)g_link_msr_fail_pts_max); break;
+#if LINK_SESS_HOOK
+    case 6: sess_fail_snapshot(); break;
+#endif
     default: break;
     }
 }
@@ -770,6 +861,11 @@ extern "C" void wifi_link_send_note(unsigned kind, unsigned err) {
         g_link_send_errno = err;
     } else if (kind == 3) {
         g_link_send_giveup = g_link_send_giveup + 1;
+#if LINK_SESS_HOOK
+        s_sess_giveup_errno = err;
+        s_sess_giveup_ip = g_link_send_dst_ip;
+        s_sess_giveup_port = g_link_send_dst_port;
+#endif
         g_link_send_errno = err;
         log_send_failure_probe();
     }

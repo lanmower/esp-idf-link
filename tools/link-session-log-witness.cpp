@@ -45,7 +45,8 @@ const char* eventName(unsigned kind)
     case 2: return "measure complete";
     case 3: return "measure fail";
     case 4: return "measure fail lwip";
-    default: return "measure fail pingpong";
+    case 5: return "measure fail pingpong";
+    default: return "measure fail pools";
     }
 }
 
@@ -178,6 +179,7 @@ int main()
         "LINK_SESS measure fail session=bbbbbbbbbbbbbbbb current=aaaaaaaaaaaaaaaa heap=stub",
         "LINK_SESS measure fail lwip session=bbbbbbbbbbbbbbbb current=aaaaaaaaaaaaaaaa heap=stub",
         "LINK_SESS measure fail pingpong session=bbbbbbbbbbbbbbbb current=aaaaaaaaaaaaaaaa heap=stub",
+        "LINK_SESS measure fail pools session=bbbbbbbbbbbbbbbb current=aaaaaaaaaaaaaaaa heap=stub",
         "LINK_SESS measure start session=cccccccccccccccc current=aaaaaaaaaaaaaaaa heap=stub",
         "LINK_SESS measure complete session=cccccccccccccccc current=aaaaaaaaaaaaaaaa gdiff_us=250000 heap=stub",
     };
