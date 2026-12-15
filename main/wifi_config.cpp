@@ -614,6 +614,203 @@ static void sess_pool_snapshot(SessFailSnap* s) {
 }
 
 #if LINK_SESS_HOOK
+extern "C" {
+int __real_esp_wifi_internal_tx(wifi_interface_t ifx, void* buffer, uint16_t len);
+int __real_esp_wifi_internal_tx_by_ref(wifi_interface_t ifx, void* buffer, size_t len, void* netstack_buf);
+esp_err_t esp_wifi_set_tx_done_cb(void (*cb)(uint8_t ifidx, uint8_t* data, uint16_t* data_len, bool txStatus));
+}
+
+namespace {
+constexpr int kTxdSlots = 256;
+constexpr int kTxdBuckets = 192;
+constexpr uint32_t kTxdStaleUs = 30u * 1000000u;
+constexpr uint32_t kTxdOverUs = 1000000u;
+
+struct TxdSlot {
+    const void* ptr;
+    uint32_t t0;
+    uint16_t len;
+    bool used;
+    bool multicast;
+};
+
+TxdSlot s_txd_slots[kTxdSlots];
+uint32_t s_txd_hist_uc[kTxdBuckets];
+uint32_t s_txd_hist_mc[kTxdBuckets];
+uint32_t s_txd_sent, s_txd_sent_ref, s_txd_send_fail, s_txd_done, s_txd_fail;
+uint32_t s_txd_n_uc, s_txd_n_mc, s_txd_over_uc, s_txd_over_mc, s_txd_max_us;
+uint32_t s_txd_by_ptr, s_txd_by_fifo, s_txd_unmatched, s_txd_overflow, s_txd_stale;
+const void* s_txd_last_sent;
+uint16_t s_txd_last_sent_len;
+uint8_t s_txd_last_dst[6];
+const void* s_txd_last_done;
+uint16_t s_txd_last_done_len;
+bool s_txd_registered;
+portMUX_TYPE s_txd_mux = portMUX_INITIALIZER_UNLOCKED;
+
+int txd_bucket(uint32_t us) {
+    if (us < 8) return (int)us;
+    const int octave = 31 - __builtin_clz(us);
+    if (octave > 23) return kTxdBuckets - 1;
+    return octave * 8 + (int)((us >> (octave - 3)) & 7u);
+}
+
+uint32_t txd_bucket_floor_us(int idx) {
+    if (idx < 8) return (uint32_t)idx;
+    return (uint32_t)(8 + idx % 8) << (idx / 8 - 3);
+}
+
+uint32_t txd_quantile_us(const uint32_t* hist, uint32_t n, uint32_t permille) {
+    if (n == 0) return 0;
+    const uint32_t target = (n * permille + 999u) / 1000u;
+    uint32_t cum = 0;
+    for (int i = 0; i < kTxdBuckets; i++) {
+        cum += hist[i];
+        if (cum >= target) return txd_bucket_floor_us(i);
+    }
+    return txd_bucket_floor_us(kTxdBuckets - 1);
+}
+
+int txd_track(const void* buffer, uint16_t len, bool byRef) {
+    const uint32_t now = (uint32_t)esp_timer_get_time();
+    const uint8_t* frame = static_cast<const uint8_t*>(buffer);
+    const bool mc = len > 0 && (frame[0] & 0x01u);
+    int slot = -1;
+    taskENTER_CRITICAL(&s_txd_mux);
+    for (int i = 0; i < kTxdSlots && slot < 0; i++) {
+        if (!s_txd_slots[i].used) slot = i;
+    }
+    if (slot >= 0) s_txd_slots[slot] = TxdSlot{buffer, now, len, true, mc};
+    else s_txd_overflow++;
+    s_txd_sent++;
+    if (byRef) s_txd_sent_ref++;
+    s_txd_last_sent = buffer;
+    s_txd_last_sent_len = len;
+    if (len >= 6) {
+        for (int i = 0; i < 6; i++) s_txd_last_dst[i] = frame[i];
+    }
+    taskEXIT_CRITICAL(&s_txd_mux);
+    return slot;
+}
+
+void txd_untrack(int slot, bool sendFailed) {
+    taskENTER_CRITICAL(&s_txd_mux);
+    if (slot >= 0) s_txd_slots[slot].used = false;
+    if (sendFailed) s_txd_send_fail++;
+    taskEXIT_CRITICAL(&s_txd_mux);
+}
+
+void txd_on_done(uint8_t, uint8_t* data, uint16_t* data_len, bool txStatus) {
+    const uint32_t now = (uint32_t)esp_timer_get_time();
+    const uint16_t len = data_len ? *data_len : 0;
+    taskENTER_CRITICAL(&s_txd_mux);
+    int hit = -1;
+    for (int i = 0; i < kTxdSlots && hit < 0; i++) {
+        if (s_txd_slots[i].used && s_txd_slots[i].ptr == data) hit = i;
+    }
+    if (hit >= 0) {
+        s_txd_by_ptr++;
+    } else {
+        uint32_t oldestAge = 0;
+        for (int i = 0; i < kTxdSlots; i++) {
+            const TxdSlot& s = s_txd_slots[i];
+            if (!s.used || s.len != len) continue;
+            const uint32_t age = now - s.t0;
+            if (hit < 0 || age > oldestAge) {
+                hit = i;
+                oldestAge = age;
+            }
+        }
+        if (hit >= 0) s_txd_by_fifo++;
+        else s_txd_unmatched++;
+    }
+    if (hit >= 0) {
+        const TxdSlot s = s_txd_slots[hit];
+        s_txd_slots[hit].used = false;
+        const uint32_t dt = now - s.t0;
+        s_txd_done++;
+        if (!txStatus) s_txd_fail++;
+        if (dt > s_txd_max_us) s_txd_max_us = dt;
+        if (s.multicast) {
+            s_txd_n_mc++;
+            s_txd_hist_mc[txd_bucket(dt)]++;
+            if (dt >= kTxdOverUs) s_txd_over_mc++;
+        } else {
+            s_txd_n_uc++;
+            s_txd_hist_uc[txd_bucket(dt)]++;
+            if (dt >= kTxdOverUs) s_txd_over_uc++;
+        }
+    }
+    s_txd_last_done = data;
+    s_txd_last_done_len = len;
+    taskEXIT_CRITICAL(&s_txd_mux);
+}
+
+void txd_report(uint32_t upSec) {
+    static uint32_t snapUc[kTxdBuckets], snapMc[kTxdBuckets], snapAll[kTxdBuckets];
+    static uint8_t lastDst[6];
+    uint32_t sent, sentRef, sendFail, done, fail, nUc, nMc, overUc, overMc, maxUs;
+    uint32_t byPtr, byFifo, unmatched, overflow, stale;
+    const void* lastSent;
+    uint16_t lastSentLen, lastDoneLen;
+    const void* lastDone;
+    taskENTER_CRITICAL(&s_txd_mux);
+    const uint32_t now = (uint32_t)esp_timer_get_time();
+    for (int i = 0; i < kTxdSlots; i++) {
+        if (s_txd_slots[i].used && now - s_txd_slots[i].t0 > kTxdStaleUs) {
+            s_txd_slots[i].used = false;
+            s_txd_stale++;
+        }
+    }
+    sent = s_txd_sent; sentRef = s_txd_sent_ref; sendFail = s_txd_send_fail;
+    done = s_txd_done; fail = s_txd_fail; maxUs = s_txd_max_us;
+    nUc = s_txd_n_uc; nMc = s_txd_n_mc; overUc = s_txd_over_uc; overMc = s_txd_over_mc;
+    byPtr = s_txd_by_ptr; byFifo = s_txd_by_fifo; unmatched = s_txd_unmatched;
+    overflow = s_txd_overflow; stale = s_txd_stale;
+    lastSent = s_txd_last_sent; lastSentLen = s_txd_last_sent_len;
+    lastDone = s_txd_last_done; lastDoneLen = s_txd_last_done_len;
+    for (int i = 0; i < kTxdBuckets; i++) {
+        snapUc[i] = s_txd_hist_uc[i];
+        snapMc[i] = s_txd_hist_mc[i];
+    }
+    for (int i = 0; i < 6; i++) lastDst[i] = s_txd_last_dst[i];
+    taskEXIT_CRITICAL(&s_txd_mux);
+    for (int i = 0; i < kTxdBuckets; i++) snapAll[i] = snapUc[i] + snapMc[i];
+    const uint32_t nAll = nUc + nMc;
+    ESP_LOGI("TXD", "up=%us sent=%u ref=%u send_fail=%u done=%u fail=%u max_us=%u",
+             (unsigned)upSec, (unsigned)sent, (unsigned)sentRef, (unsigned)sendFail,
+             (unsigned)done, (unsigned)fail, (unsigned)maxUs);
+    ESP_LOGI("TXD", "all n=%u med_us=%u p95_us=%u over1s=%u | uc n=%u med_us=%u p95_us=%u over1s=%u",
+             (unsigned)nAll, (unsigned)txd_quantile_us(snapAll, nAll, 500u),
+             (unsigned)txd_quantile_us(snapAll, nAll, 950u), (unsigned)(overUc + overMc),
+             (unsigned)nUc, (unsigned)txd_quantile_us(snapUc, nUc, 500u),
+             (unsigned)txd_quantile_us(snapUc, nUc, 950u), (unsigned)overUc);
+    ESP_LOGI("TXD", "mc n=%u med_us=%u p95_us=%u over1s=%u | by_ptr=%u by_fifo=%u unmatched=%u overflow=%u stale=%u",
+             (unsigned)nMc, (unsigned)txd_quantile_us(snapMc, nMc, 500u),
+             (unsigned)txd_quantile_us(snapMc, nMc, 950u), (unsigned)overMc,
+             (unsigned)byPtr, (unsigned)byFifo, (unsigned)unmatched,
+             (unsigned)overflow, (unsigned)stale);
+    ESP_LOGI("TXD", "last_sent=%p/%u dst=%02x:%02x:%02x:%02x:%02x:%02x last_done=%p/%u registered=%d",
+             lastSent, (unsigned)lastSentLen,
+             lastDst[0], lastDst[1], lastDst[2], lastDst[3], lastDst[4], lastDst[5],
+             lastDone, (unsigned)lastDoneLen, (int)s_txd_registered);
+}
+}  // namespace
+
+extern "C" int __wrap_esp_wifi_internal_tx(wifi_interface_t ifx, void* buffer, uint16_t len) {
+    const int slot = txd_track(buffer, len, false);
+    const int rc = __real_esp_wifi_internal_tx(ifx, buffer, len);
+    txd_untrack(rc == 0 ? -1 : slot, rc != 0);
+    return rc;
+}
+
+extern "C" int __wrap_esp_wifi_internal_tx_by_ref(wifi_interface_t ifx, void* buffer, size_t len, void* netstack_buf) {
+    const int slot = txd_track(buffer, (uint16_t)len, true);
+    const int rc = __real_esp_wifi_internal_tx_by_ref(ifx, buffer, len, netstack_buf);
+    txd_untrack(rc == 0 ? -1 : slot, rc != 0);
+    return rc;
+}
+
 static void sess_tx_sample_task(void*) {
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(1000));
@@ -622,6 +819,10 @@ static void sess_tx_sample_task(void*) {
                  (unsigned)esp_get_free_heap_size(),
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
         esp_wifi_statis_dump(WIFI_STATIS_BUFFER);
+        if (!s_txd_registered) {
+            s_txd_registered = esp_wifi_set_tx_done_cb(txd_on_done) == ESP_OK;
+        }
+        txd_report((uint32_t)(esp_timer_get_time() / 1000000LL));
     }
 }
 #endif
