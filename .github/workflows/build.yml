@@ -5,6 +5,11 @@ on:
     branches: ["**"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      link_sess_experiment:
+        description: "Experiment build: LINK_SESS_HOOK=1 and MEMP_STATS=1 (artifact only, never committed)"
+        type: boolean
+        default: false
 
 jobs:
   resolve-idf-image:
@@ -48,6 +53,8 @@ jobs:
 
       - name: Build firmware
         shell: bash
+        env:
+          LINK_SESS_EXPERIMENT: ${{ inputs.link_sess_experiment && '1' || '0' }}
         run: |
           . /opt/esp/idf/export.sh
           idf.py build
@@ -63,7 +70,7 @@ jobs:
       - name: Upload flash bundle
         uses: actions/upload-artifact@v4
         with:
-          name: ticker-firmware-${{ github.sha }}
+          name: ticker-firmware-${{ github.sha }}${{ inputs.link_sess_experiment && '-experiment' || '' }}
           path: flash-bundle
           if-no-files-found: error
           retention-days: 90
