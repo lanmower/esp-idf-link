@@ -34,10 +34,10 @@ Vendored Link is a checked-in FORK: components/link-esp/link patched copy (1506 
 
 ## Session admission, LINK_SESS and mailbox test (series 4-9)
 
-Hook `LINK_SESS_HOOK` (Sessions.hpp; 0 on main). Experiment (dispatch link_sess_experiment=true, never committed): hook=1, MEMP_STATS=1, --wrap esp_wifi_internal_tx(_by_ref)/reg_rxcb; RXP lines = per-port Wi-Fi RX (wifi_pi) and socket deliveries (msr).
-Joins: series 4-9 (Pi side) 3/5 1/5 4/5 3/5 4/5 2/5 5/5. Production mbox6: 5/10 at 23-30 s; control 8/10 (23.1-29.8, median 29.7). Hook mbox6 + capture 9/10 at 12.6-15.8 s; hook mbox32 10/10 at 14.3-14.5 s; production mbox32 2/10 (27.9, 23.2 s): mbox32 reverted (fbab106), production reflashed from db3c26c. Fast joins follow the hook build, not the mailbox (which hook flag: untested).
+Hook `LINK_SESS_HOOK` (Sessions.hpp; 0 on main). Experiment (dispatch link_sess_experiment=true; never committed): hook=1, MEMP_STATS=1, --wrap tx/tx_by_ref/reg_rxcb; RXP lines = per-port Wi-Fi RX (wifi_pi) and socket deliveries (msr).
+Joins: series 4-9 (Pi side) 3/5 1/5 4/5 3/5 4/5 2/5 5/5. Production mbox6: 5/10 at 23-30 s; control 8/10 (23.1-29.8, median 29.7). Hook mbox6 + capture 9/10 at 12.6-15.8 s; hook mbox32 10/10 at 14.3-14.5 s; production mbox32 2/10 (27.9, 23.2 s), reverted (fbab106). Bisect 0390a32: hook with MEMP off 10/10 at 14.2-14.6 s, so MEMP_STATS is not the cause; LINK_SESS_HOOK holds it (untested: 1 s statis dump task, TX-done callback, TX wrap).
 Delivery (RXP run): formed boots active socket delivered 52-53 of 53 pongs; formed boots also show one stale port (117-140 counted, 0 delivered). Failing boot 6: session 1 complete at 13.70 s (53 delivered), no peer; later sessions 0-60%; 33 of 37 failed windows delivered 0 while Wi-Fi RX tracked Pi UDP. Loss is after the STA rxcb; drop point open (lwIP demux, mailbox, socket read).
-TX pool: esp_wifi dynamic TX (max 128); occupancy tracks completion latency, not a leak. First join = measure 8.6-13 s, then peers=1; Sessions.hpp:206 remeasure only after a switch. No constant gives 23-30 s (unexplained).
+TX pool: dynamic TX (max 128); occupancy tracks completion latency. First join = measure 8.6-13 s, then peers=1; Sessions.hpp:206 remeasure only after a switch. No constant gives 23-30 s (unexplained).
 
 ## SoftAP multicast gap, and lwIP core context
 
