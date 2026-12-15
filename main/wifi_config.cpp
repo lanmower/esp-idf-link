@@ -573,9 +573,6 @@ extern "C" void wifi_link_msr_rx(unsigned mtype, unsigned len)
 }
 
 #if LINK_SESS_HOOK
-#if !MEMP_STATS
-#error "LINK_SESS_HOOK needs MEMP_STATS=1 for the lwIP pool counts"
-#endif
 
 struct SessFailSnap {
     uint32_t seq;
@@ -600,6 +597,7 @@ static uint32_t s_sess_giveup_ip = 0;
 static uint32_t s_sess_giveup_port = 0;
 
 static void sess_pool_snapshot(SessFailSnap* s) {
+#if MEMP_STATS
     static const unsigned kPoolIds[7] = {MEMP_NETBUF, MEMP_NETCONN, MEMP_PBUF, MEMP_PBUF_POOL,
                                          MEMP_UDP_PCB, MEMP_TCPIP_MSG_API, MEMP_TCPIP_MSG_INPKT};
     for (int i = 0; i < 7; i++) {
@@ -611,6 +609,11 @@ static void sess_pool_snapshot(SessFailSnap* s) {
             s->pool[i][3] = m->avail;
         }
     }
+#else
+    for (int i = 0; i < 7; i++) {
+        for (int j = 0; j < 4; j++) s->pool[i][j] = 0;
+    }
+#endif
 }
 
 #if LINK_SESS_HOOK
