@@ -779,6 +779,7 @@ void txd_report(uint32_t upSec) {
     for (int i = 0; i < 6; i++) lastDst[i] = s_txd_last_dst[i];
     taskEXIT_CRITICAL(&s_txd_mux);
     for (int i = 0; i < kTxdBuckets; i++) snapAll[i] = snapUc[i] + snapMc[i];
+#if !LINK_SESS_NO_DUMP
     const uint32_t nAll = nUc + nMc;
     ESP_LOGI("TXD", "up=%us sent=%u ref=%u send_fail=%u done=%u fail=%u max_us=%u",
              (unsigned)upSec, (unsigned)sent, (unsigned)sentRef, (unsigned)sendFail,
@@ -797,34 +798,47 @@ void txd_report(uint32_t upSec) {
              lastSent, (unsigned)lastSentLen,
              lastDst[0], lastDst[1], lastDst[2], lastDst[3], lastDst[4], lastDst[5],
              lastDone, (unsigned)lastDoneLen, (int)s_txd_registered);
+#endif
 }
 }  // namespace
 
 extern "C" int __wrap_esp_wifi_internal_tx(wifi_interface_t ifx, void* buffer, uint16_t len) {
+#if LINK_SESS_NO_TXWRAP
+    return __real_esp_wifi_internal_tx(ifx, buffer, len);
+#else
     const int slot = txd_track(buffer, len, false);
     const int rc = __real_esp_wifi_internal_tx(ifx, buffer, len);
     txd_untrack(rc == 0 ? -1 : slot, rc != 0);
     return rc;
+#endif
 }
 
 extern "C" int __wrap_esp_wifi_internal_tx_by_ref(wifi_interface_t ifx, void* buffer, size_t len, void* netstack_buf) {
+#if LINK_SESS_NO_TXWRAP
+    return __real_esp_wifi_internal_tx_by_ref(ifx, buffer, len, netstack_buf);
+#else
     const int slot = txd_track(buffer, (uint16_t)len, true);
     const int rc = __real_esp_wifi_internal_tx_by_ref(ifx, buffer, len, netstack_buf);
     txd_untrack(rc == 0 ? -1 : slot, rc != 0);
     return rc;
+#endif
 }
 
 static void sess_tx_sample_task(void*) {
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(1000));
+#if !LINK_SESS_NO_DUMP
         ESP_LOGI("TXS", "alloc sample up=%llus heap=%u int_largest=%u",
                  (unsigned long long)(esp_timer_get_time() / 1000000LL),
                  (unsigned)esp_get_free_heap_size(),
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
         esp_wifi_statis_dump(WIFI_STATIS_BUFFER);
+#endif
+#if !LINK_SESS_NO_TXDCB
         if (!s_txd_registered) {
             s_txd_registered = esp_wifi_set_tx_done_cb(txd_on_done) == ESP_OK;
         }
+#endif
         txd_report((uint32_t)(esp_timer_get_time() / 1000000LL));
     }
 }
