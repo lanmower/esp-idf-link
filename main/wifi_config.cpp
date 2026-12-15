@@ -569,6 +569,31 @@ extern "C" void wifi_link_msr_rx(unsigned mtype, unsigned len)
     g_link_msr_rx_last_len = len;
 }
 
+static void format_session_id8(char* out, const unsigned char* id)
+{
+    static const char hex[] = "0123456789abcdef";
+    for (int i = 0; i < 8; ++i) {
+        out[2 * i] = hex[id[i] >> 4];
+        out[2 * i + 1] = hex[id[i] & 0x0F];
+    }
+    out[16] = 0;
+}
+
+extern "C" void wifi_link_sess_note(unsigned kind, const unsigned char* sessionId, const unsigned char* currentId, long long detail)
+{
+    char session[17];
+    char current[17];
+    format_session_id8(session, sessionId);
+    format_session_id8(current, currentId);
+    const unsigned heap = (unsigned)esp_get_free_heap_size();
+    switch (kind) {
+    case 1: ESP_LOGI("LINK_SESS", "measure start session=%s current=%s heap=%u", session, current, heap); break;
+    case 2: ESP_LOGI("LINK_SESS", "measure complete session=%s current=%s gdiff_us=%lld heap=%u", session, current, detail, heap); break;
+    case 3: ESP_LOGI("LINK_SESS", "measure fail session=%s current=%s heap=%u", session, current, heap); break;
+    default: break;
+    }
+}
+
 extern "C" void wifi_link_msr_note(unsigned kind)
 {
     switch (kind) {
