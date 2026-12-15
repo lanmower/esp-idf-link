@@ -25,7 +25,7 @@
 #include <cstdint>
 
 #ifndef LINK_SESS_HOOK
-#define LINK_SESS_HOOK 1
+#define LINK_SESS_HOOK 0
 #endif
 
 #if LINK_SESS_HOOK
