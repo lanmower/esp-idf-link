@@ -872,6 +872,103 @@ static void sess_fail_snapshot() {
 }
 #endif
 
+#if LINK_SESS_HOOK
+#include "link_rx_probe.h"
+
+extern "C" esp_err_t __real_esp_wifi_internal_reg_rxcb(wifi_interface_t ifx, esp_err_t (*fn)(void*, uint16_t, void*));
+
+namespace {
+using RxCb = esp_err_t (*)(void*, uint16_t, void*);
+RxCb s_rxp_sta_orig = nullptr;
+portMUX_TYPE s_rxp_mux = portMUX_INITIALIZER_UNLOCKED;
+uint32_t s_rxp_sta = 0;
+uint32_t s_rxp_udp = 0;
+uint32_t s_rxp_uc = 0;
+uint32_t s_rxp_pi = 0;
+link_rx_probe::PortTable<64> s_rxp_wifi_pi;
+link_rx_probe::PortTable<64> s_rxp_msr;
+uint32_t s_rxp_prev_wifi[64];
+uint32_t s_rxp_prev_msr[64];
+uint32_t s_rxp_prev_pi = 0;
+uint32_t s_rxp_prev_sta = 0;
+
+esp_err_t rxp_sta_trampoline(void* buffer, uint16_t len, void* eb) {
+    link_rx_probe::UdpFrame u;
+    const bool udp = link_rx_probe::parse_udp_frame(static_cast<const uint8_t*>(buffer), len, u);
+    portENTER_CRITICAL(&s_rxp_mux);
+    ++s_rxp_sta;
+    if (udp) {
+        ++s_rxp_udp;
+        if (link_rx_probe::is_unicast(u.dstIp)) {
+            ++s_rxp_uc;
+            if (u.srcIp == link_rx_probe::kPiIpHost) {
+                ++s_rxp_pi;
+                s_rxp_wifi_pi.add(u.dstPort);
+            }
+        }
+    }
+    portEXIT_CRITICAL(&s_rxp_mux);
+    return s_rxp_sta_orig ? s_rxp_sta_orig(buffer, len, eb) : ESP_FAIL;
+}
+
+void rxp_emit_ports(const char* tag, const char* kind, link_rx_probe::PortTable<64>& t, uint32_t* prev) {
+    char line[200];
+    int n = snprintf(line, sizeof line, "RXP %s %s", tag, kind);
+    portENTER_CRITICAL(&s_rxp_mux);
+    const int used = t.used;
+    portEXIT_CRITICAL(&s_rxp_mux);
+    for (int i = 0; i < used; ++i) {
+        portENTER_CRITICAL(&s_rxp_mux);
+        const uint16_t port = t.e[i].port;
+        const uint32_t count = t.e[i].count;
+        portEXIT_CRITICAL(&s_rxp_mux);
+        const uint32_t d = count - prev[i];
+        prev[i] = count;
+        if (d == 0) continue;
+        if (n > (int)sizeof line - 16) {
+            ESP_LOGI("LINK_SESS", "%s", line);
+            n = snprintf(line, sizeof line, "RXP %s %s +", tag, kind);
+        }
+        n += snprintf(line + n, sizeof line - (size_t)n, " %u:%u", (unsigned)port, (unsigned)d);
+    }
+    ESP_LOGI("LINK_SESS", "%s", line);
+}
+
+void rxp_log(const char* tag) {
+    uint32_t sta, udp, uc, pi, ovW, ovM;
+    portENTER_CRITICAL(&s_rxp_mux);
+    sta = s_rxp_sta;
+    udp = s_rxp_udp;
+    uc = s_rxp_uc;
+    pi = s_rxp_pi;
+    ovW = s_rxp_wifi_pi.overflow;
+    ovM = s_rxp_msr.overflow;
+    portEXIT_CRITICAL(&s_rxp_mux);
+    ESP_LOGI("LINK_SESS", "RXP %s sta=%u udp=%u uc=%u pi=%u d_sta=%u d_pi=%u ovf_wifi=%u ovf_msr=%u",
+             tag, (unsigned)sta, (unsigned)udp, (unsigned)uc, (unsigned)pi,
+             (unsigned)(sta - s_rxp_prev_sta), (unsigned)(pi - s_rxp_prev_pi), (unsigned)ovW, (unsigned)ovM);
+    s_rxp_prev_sta = sta;
+    s_rxp_prev_pi = pi;
+    rxp_emit_ports(tag, "wifi_pi", s_rxp_wifi_pi, s_rxp_prev_wifi);
+    rxp_emit_ports(tag, "msr", s_rxp_msr, s_rxp_prev_msr);
+}
+} // namespace
+
+extern "C" esp_err_t __wrap_esp_wifi_internal_reg_rxcb(wifi_interface_t ifx, RxCb fn)
+{
+    if (ifx != WIFI_IF_STA) return __real_esp_wifi_internal_reg_rxcb(ifx, fn);
+    s_rxp_sta_orig = fn;
+    return __real_esp_wifi_internal_reg_rxcb(ifx, fn ? rxp_sta_trampoline : nullptr);
+}
+
+extern "C" void wifi_link_msr_rx_port(unsigned localPort)
+{
+    portENTER_CRITICAL(&s_rxp_mux);
+    s_rxp_msr.add((uint16_t)localPort);
+    portEXIT_CRITICAL(&s_rxp_mux);
+}
+#endif
+
 static void format_session_id8(char* out, const unsigned char* id)
 {
     static const char hex[] = "0123456789abcdef";
@@ -891,7 +988,12 @@ extern "C" void wifi_link_sess_note(unsigned kind, const unsigned char* sessionI
     const unsigned heap = (unsigned)esp_get_free_heap_size();
     switch (kind) {
     case 1: ESP_LOGI("LINK_SESS", "measure start session=%s current=%s heap=%u", session, current, heap); break;
-    case 2: ESP_LOGI("LINK_SESS", "measure complete session=%s current=%s gdiff_us=%lld heap=%u", session, current, detail, heap); break;
+    case 2:
+        ESP_LOGI("LINK_SESS", "measure complete session=%s current=%s gdiff_us=%lld heap=%u", session, current, detail, heap);
+#if LINK_SESS_HOOK
+        rxp_log("ok");
+#endif
+        break;
     case 3: ESP_LOGI("LINK_SESS", "measure fail session=%s current=%s heap=%u", session, current, heap); break;
     case 4: {
         int onMem = 0, onLink = 0, onEtharp = 0, onIp = 0, onUdp = 0;
@@ -916,7 +1018,11 @@ extern "C" void wifi_link_sess_note(unsigned kind, const unsigned char* sessionI
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), (unsigned)esp_get_minimum_free_heap_size());
         break;
     }
-    case 5: ESP_LOGI("LINK_SESS", "measure fail pingpong session=%s ping_tx=%u ping_fail=%u pong_rx=%u pong_tx=%u pong_tx_fail=%u pts_last=%u pts_max=%u", session, (unsigned)g_link_msr_pings, (unsigned)g_link_msr_ping_fail, (unsigned)g_link_msr_match, (unsigned)g_link_pong_tx, (unsigned)g_link_pong_tx_fail, (unsigned)g_link_msr_fail_pts_last, (unsigned)g_link_msr_fail_pts_max); break;
+    case 5: ESP_LOGI("LINK_SESS", "measure fail pingpong session=%s ping_tx=%u ping_fail=%u pong_rx=%u pong_tx=%u pong_tx_fail=%u pts_last=%u pts_max=%u", session, (unsigned)g_link_msr_pings, (unsigned)g_link_msr_ping_fail, (unsigned)g_link_msr_match, (unsigned)g_link_pong_tx, (unsigned)g_link_pong_tx_fail, (unsigned)g_link_msr_fail_pts_last, (unsigned)g_link_msr_fail_pts_max);
+#if LINK_SESS_HOOK
+        rxp_log("fail");
+#endif
+        break;
 #if LINK_SESS_HOOK
     case 6: sess_fail_snapshot(); break;
 #endif

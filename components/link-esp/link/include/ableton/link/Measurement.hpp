@@ -29,7 +29,14 @@
 #include <chrono>
 #include <memory>
 
+#ifndef LINK_SESS_HOOK
+#define LINK_SESS_HOOK 0
+#endif
+
 extern "C" void wifi_link_msr_rx(unsigned mtype, unsigned len);
+#if LINK_SESS_HOOK
+extern "C" void wifi_link_msr_rx_port(unsigned localPort);
+#endif
 extern "C" void wifi_link_msr_note(unsigned kind);
 extern "C" void wifi_link_msr_start(unsigned ip, unsigned port);
 extern "C" void wifi_link_msr_rtt(unsigned micros);
@@ -138,6 +145,9 @@ struct Measurement
 
       wifi_link_msr_rx(header.messageType,
         static_cast<unsigned>(std::distance(messageBegin, messageEnd)));
+#if LINK_SESS_HOOK
+      wifi_link_msr_rx_port(mSocket.endpoint().port());
+#endif
 
       if (header.messageType == v1::kPong)
       {
