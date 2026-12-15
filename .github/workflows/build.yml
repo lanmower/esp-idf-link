@@ -7,9 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       link_sess_experiment:
-        description: "Experiment build: LINK_SESS_HOOK=1 and MEMP_STATS=1 (artifact only, never committed)"
+        description: "Experiment build: LINK_SESS_HOOK=1 and Wi-Fi TX/RX wraps (artifact only, never committed)"
         type: boolean
         default: false
+      memp_stats:
+        description: "MEMP_STATS override: 1 on, 0 off, empty keeps the experiment default (on)"
+        type: string
+        default: ""
 
 jobs:
   resolve-idf-image:
@@ -55,6 +59,7 @@ jobs:
         shell: bash
         env:
           LINK_SESS_EXPERIMENT: ${{ inputs.link_sess_experiment && '1' || '0' }}
+          LINK_MEMP_STATS: ${{ inputs.memp_stats }}
         run: |
           . /opt/esp/idf/export.sh
           idf.py build
