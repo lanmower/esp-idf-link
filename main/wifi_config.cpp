@@ -613,6 +613,19 @@ static void sess_pool_snapshot(SessFailSnap* s) {
     }
 }
 
+#if LINK_SESS_HOOK
+static void sess_tx_sample_task(void*) {
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        ESP_LOGI("TXS", "alloc sample up=%llus heap=%u int_largest=%u",
+                 (unsigned long long)(esp_timer_get_time() / 1000000LL),
+                 (unsigned)esp_get_free_heap_size(),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        esp_wifi_statis_dump(WIFI_STATIS_BUFFER);
+    }
+}
+#endif
+
 static void sess_fail_log_task(void*) {
     SessFailSnap s;
     for (;;) {
@@ -1444,6 +1457,9 @@ static void wifi_supervisor_task(void* arg) {
 }
 
 void wifi_start_supervisor(const char* ssid) {
+#if LINK_SESS_HOOK
+    xTaskCreate(sess_tx_sample_task, "txs_sample", 4096, NULL, 1, NULL);
+#endif
     xTaskCreate(wifi_supervisor_task, "wifi_super", 8192, (void*)ssid, 4, NULL);
 }
 
