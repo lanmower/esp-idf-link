@@ -231,17 +231,23 @@ extern "C" void app_main() {
 
     if (matches > 0) {
         ESP_LOGI(TAG, "Found 'ticker' -- joining as STA");
+        const int64_t join_t0_us = esp_timer_get_time();
         wifi_connect_sta("ticker", "", best_bssid);
         int wait = 0;
         while (!wifi_is_connected() && wait < 60) {
             vTaskDelay(pdMS_TO_TICKS(500));
             wait++;
         }
+        const long long join_waited_ms = (long long)((esp_timer_get_time() - join_t0_us) / 1000);
         if (!wifi_is_connected()) {
+            ESP_LOGW(TAG, "WTL t=%lld join_timeout waited_ms=%lld host_fallback",
+                     (long long)(esp_timer_get_time() / 1000), join_waited_ms);
             ESP_LOGW(TAG, "Could not join 'ticker', hosting instead");
             wifi_start_link_ap("ticker");
             wifi_start_link_relay();
         } else {
+            ESP_LOGI(TAG, "WTL t=%lld join_ok waited_ms=%lld",
+                     (long long)(esp_timer_get_time() / 1000), join_waited_ms);
             ESP_LOGI(TAG, "Joined 'ticker' network");
             wifi_join_link_multicast();
         }

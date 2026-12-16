@@ -60,6 +60,7 @@ static volatile bool g_wifi_connected = false;
 static volatile bool g_ap_active = false;
 static volatile bool g_sta_wanted = false;
 static volatile int g_ap_client_count = 0;
+static volatile int64_t s_sta_assoc_us = 0;
 
 static bool ap_has_associated_stations() {
     return g_ap_client_count > 0;
@@ -124,10 +125,21 @@ static void wifi_event_handler(void* arg, esp_event_base_t base,
         g_wifi_connected = false;
         wifi_event_sta_disconnected_t* ev = (wifi_event_sta_disconnected_t*)data;
         ESP_LOGW(TAG, "STA disconnected (reason=%d)", ev ? ev->reason : -1);
+        ESP_LOGW(TAG, "WTL t=%lld sta_disc reason=%d assoc_age_ms=%lld",
+                 (long long)(esp_timer_get_time() / 1000), ev ? (int)ev->reason : -1,
+                 (long long)((esp_timer_get_time() - s_sta_assoc_us) / 1000));
         request_sta_reconnect("disconnect event");
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
+        wifi_event_sta_connected_t* ev = (wifi_event_sta_connected_t*)data;
+        s_sta_assoc_us = esp_timer_get_time();
+        ESP_LOGI(TAG, "WTL t=%lld sta_assoc bssid=" MACSTR " ch=%u aid=%u",
+                 (long long)(s_sta_assoc_us / 1000), MAC2STR(ev->bssid), (unsigned)ev->channel, (unsigned)ev->aid);
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t* ev = (ip_event_got_ip_t*)data;
         ESP_LOGI(TAG, "IP: " IPSTR, IP2STR(&ev->ip_info.ip));
+        ESP_LOGI(TAG, "WTL t=%lld dhcp_ack ip=" IPSTR " gw=" IPSTR " assoc_to_ack_ms=%lld",
+                 (long long)(esp_timer_get_time() / 1000), IP2STR(&ev->ip_info.ip), IP2STR(&ev->ip_info.gw),
+                 (long long)((esp_timer_get_time() - s_sta_assoc_us) / 1000));
         g_wifi_connected = true;
 #if WIFI_NO_TEARDOWN_ROLE_SWITCH
         if (g_sta_netif && !g_ap_active) esp_netif_set_default_netif(g_sta_netif);
