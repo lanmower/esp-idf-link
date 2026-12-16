@@ -1,8 +1,7 @@
 # esp-idf-link — agent notes
 
 CLAUDE.md starts with @AGENTS.md; durable facts live here, not in code — don't extend CLAUDE.md.
-Compacted 2026-11-05: git log through 112e107; 2026-10-11/23/25 live state merged; memory dir empty;
-bass/SPP/comment-count claims corrected against current main/.
+Compacted 2026-11-05; join-hold entry 2026-12-16.
 
 ## Mesh with ../aloopprime: paired invariants (change BOTH or the mesh splits)
 
@@ -18,7 +17,7 @@ bass/SPP/comment-count claims corrected against current main/.
 |Host election|lowest MAC/BSSID wins|lowest MAC/BSSID wins|
 |Tempo authority|sets only on explicit LTMP|refuses to propose when peers own tempo|
 
-Boot (main.cpp app_main): open SSID ticker; scan stagger by last STA-MAC byte (0-3825 ms) -> wifi_scan_best_bssid("ticker",...) (SSID-filtered active scan, esp_wifi_scan_get_ap_records, lowest BSSID) -> match: wifi_connect_sta, 30 s else host; no match: wifi_start_link_ap + relay. ensure_sta_started() stops a default-STA netif leaking across rescans.
+Boot (main.cpp app_main): open SSID ticker; scan stagger by last STA-MAC byte (0-3825 ms) -> wifi_scan_best_bssid("ticker",...) (lowest BSSID) -> match: wifi_connect_sta, 30 s else host; no match: wifi_start_link_ap + relay. ensure_sta_started() stops a default-STA netif leaking across rescans.
 
 Host election: both scan before the other AP exists -> 2 isolated L2 domains. HOLD_MAX_MS=6000 monotonic in STA MAC (mac_rank * HOLD_MAX_MS >> 24), rescan 1/s, stagger mac[5]*15 ms; ../aloopprime/src/net/autoap.sh mirrors (0-6 s, lowest-wins); invert both together.
 
@@ -34,10 +33,15 @@ Vendored Link is a checked-in FORK: components/link-esp/link patched copy (1506 
 
 ## Session admission, LINK_SESS and mailbox test (series 4-9)
 
-Hook `LINK_SESS_HOOK` (Sessions.hpp; 0 on main). Experiment (dispatch link_sess_experiment=true; never committed): hook=1, MEMP_STATS=1, --wrap tx/tx_by_ref/reg_rxcb; RXP lines = per-port Wi-Fi RX (wifi_pi) and socket deliveries (msr).
-Joins: series 4-9 3/5 1/5 4/5 3/5 4/5 2/5 5/5. Production mbox6: 5/10 at 23-30 s; control 8/10 (23.1-29.8, median 29.7). Hook mbox6 + capture 9/10 at 12.6-15.8 s; hook mbox32 10/10 at 14.3-14.5 s; production mbox32 2/10 (27.9, 23.2 s), reverted (fbab106). Bisect 0390a32: MEMP off 10/10 14.2-14.6 s (not cause); dump+TX-done+TX-wrap off 10/10 14.2-14.6 s (dump alone 19-21 s); RX trampoline off 10/10 14-16.5 s; msr tally off (fail-log on): 0/10; cause, why unknown.
-Delivery (RXP run): formed boots active socket delivered 52-53 of 53 pongs; formed boots also show one stale port (117-140 counted, 0 delivered). Failing boot 6: session 1 complete at 13.70 s (53 delivered), no peer; later sessions 0-60%; 33 of 37 failed windows delivered 0 while Wi-Fi RX tracked Pi UDP. Loss is after the STA rxcb; drop point open (lwIP demux, mailbox, socket read).
-TX pool: dynamic TX (max 128); occupancy tracks completion latency. First join = measure 8.6-13 s, then peers=1; Sessions.hpp:206 remeasure only after a switch. No constant gives 23-30 s (unexplained).
+Hook `LINK_SESS_HOOK` (Sessions.hpp; 0 on main). Experiment, never committed: link_sess_experiment=true, hook=1, MEMP_STATS=1, --wrap tx/tx_by_ref/reg_rxcb; RXP = Wi-Fi RX per port, msr = socket deliveries.
+Joins (series 4-9): production mbox6 5/10 at 23-30 s; hook+capture 9/10 at 12.6-15.8 s; mbox32 2-10/10 (production mbox32 reverted fbab106). Bisect 0390a32: MEMP, dump, TX-done, TX-wrap, RX trampoline each not the cause (14-16.5 s when off). RX-port tally (msr) off with fail-log on: 0/10; the tally is the cause, why unknown; that build is not production-safe, never ship.
+Delivery: pong loss after the STA rxcb; fixed by the mailbox size (see Join hold).
+TX pool: dynamic TX (max 128).
+
+## Join hold and formation (2026-12-16)
+
+Formation = first Link msr window with all pongs (rx=52 of 53, fin=1; windows ~5 s apart). Slow builds (db3c26c, 62d994b) got 13-14 pongs per window, so formation = 14 s + n x 5 s (23-30 s, tails 85-160 s). CONFIG_LWIP_UDP_RECVMBOX_SIZE 6 -> 64: the 53-pong burst overflowed the 6-slot socket mailbox (inferred from rx counts). A/B (HOLD 10 s): db3c26c 10/10, median 29.9 s; mbox64 10/10, 14.2-14.4 s, all held. Timeline (RAM, UDP 20813 request "WTL", wifi_timeline_json): assoc +3.5 s, DHCP ACK +4.5 s, join_ok +5.0 s, msr done +13.7 s.
+Pi autoap teardown: hostapd stopped while associated; ESP sees deauth reason 3 then reason 201 for ~15 s (hold fails), AP absent ~50 s. Seen once (60 s hold run); trigger unknown. Fix: aloopprime autoap (fetch-only; owner approval).
 
 ## SoftAP multicast gap, and lwIP core context
 
@@ -46,7 +50,7 @@ ESP32 SoftAP won't carry Link multicast host<->stations, hence link_multicast_re
 ## Clock is hardware-scheduled, never tick-emitted
 
 Click + 24 ppqn come from an esp_timer one-shot armed to SessionState::timeAtBeat() of the NEXT pulse, never the 4 kHz gptimer tick (LINK_TICK_PERIOD 250 us). Inputs sampled every 8 ticks (2 ms); note step every tick. The scheduler skips past due pulses (cap MAX_CATCHUP_PULSES_PER_SCHEDULE=1024) and arms a strictly future deadline; schedule_next_event() re-anchors both ways. BassEngine (main/bass_engine.cpp): 48 ticks/beat; a stall past kMaxCatchUpTicks=48 calls allNotesOff() and resynchronises without catching up.
-sdkconfig.defaults load-bearing: CONFIG_LWIP_MAX_SOCKETS=16 (max; default 10 exhausted by relay/LCLK/TTMP/tempo listener/discovery forward/4 HTTP -> EMFILE -> no discovery); CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=64 (ENOMEM = pool drained OR mailbox full); CONFIG_LWIP_UDP_RECVMBOX_SIZE=6, CONFIG_LWIP_STATS=y (mem.err/link.drop/link.memerr), CONFIG_ESP32_WIFI_DYNAMIC_TX_BUFFER_NUM=128 (f09e91c). CONFIG_LWIP_PBUF_POOL_SIZE is NOT a v6.1 symbol — don't re-add.
+sdkconfig.defaults load-bearing: CONFIG_LWIP_MAX_SOCKETS=16 (max; default 10 exhausted by relay/LCLK/TTMP/tempo listener/discovery forward/4 HTTP -> EMFILE -> no discovery); CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=64 (ENOMEM = pool drained OR mailbox full); CONFIG_LWIP_UDP_RECVMBOX_SIZE=64 (was 6), CONFIG_LWIP_STATS=y (mem.err/link.drop/link.memerr), CONFIG_ESP32_WIFI_DYNAMIC_TX_BUFFER_NUM=128 (f09e91c).
 
 ## Phrase boundary and SPP arithmetic (2026-11-05)
 
