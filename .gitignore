@@ -50,3 +50,4 @@ __pycache__/
 .gm-stop-verified
 
 node_modules
+.playwriter/
