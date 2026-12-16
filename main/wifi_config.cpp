@@ -7,6 +7,7 @@
 #include <esp_netif_net_stack.h>
 #include <lwip/ip_addr.h>
 #include <lwip/igmp.h>
+#include <lwip/dhcp.h>
 #include <lwip/netif.h>
 #include <esp_mac.h>
 #include <esp_timer.h>
@@ -60,7 +61,36 @@ static volatile bool g_wifi_connected = false;
 static volatile bool g_ap_active = false;
 static volatile bool g_sta_wanted = false;
 static volatile int g_ap_client_count = 0;
-static volatile int64_t s_sta_assoc_us = 0;
+static const char* const kWtlNames[] = {"", "assoc", "dhcp_ack", "disc", "dhcp_state", "join_ok", "join_timeout"};
+static const unsigned kWtlCap = 32;
+struct WifiTimelineEntry { int64_t t_us; unsigned kind; int a; int b; };
+static WifiTimelineEntry s_wtl[kWtlCap];
+static WifiTimelineEntry s_wtl_copy[kWtlCap];
+static unsigned s_wtl_n = 0;
+static portMUX_TYPE s_wtl_mux = portMUX_INITIALIZER_UNLOCKED;
+
+void wifi_timeline_note(WifiTimelineKind kind, int a, int b) {
+    portENTER_CRITICAL(&s_wtl_mux);
+    if (s_wtl_n < kWtlCap) {
+        s_wtl[s_wtl_n] = WifiTimelineEntry{esp_timer_get_time(), (unsigned)kind, a, b};
+        s_wtl_n++;
+    }
+    portEXIT_CRITICAL(&s_wtl_mux);
+}
+
+int wifi_timeline_json(char* out, unsigned cap) {
+    portENTER_CRITICAL(&s_wtl_mux);
+    const unsigned n = s_wtl_n;
+    memcpy(s_wtl_copy, s_wtl, n * sizeof(WifiTimelineEntry));
+    portEXIT_CRITICAL(&s_wtl_mux);
+    int len = snprintf(out, cap, "{\"wtl\":[");
+    for (unsigned i = 0; i < n && len > 0 && (unsigned)len < cap; i++) {
+        len += snprintf(out + len, cap - (unsigned)len, "%s[%lld,\"%s\",%d,%d]", i ? "," : "",
+                        (long long)(s_wtl_copy[i].t_us / 1000), kWtlNames[s_wtl_copy[i].kind], s_wtl_copy[i].a, s_wtl_copy[i].b);
+    }
+    if (len > 0 && (unsigned)len < cap) len += snprintf(out + len, cap - (unsigned)len, "]}\n");
+    return len;
+}
 
 static bool ap_has_associated_stations() {
     return g_ap_client_count > 0;
@@ -125,21 +155,15 @@ static void wifi_event_handler(void* arg, esp_event_base_t base,
         g_wifi_connected = false;
         wifi_event_sta_disconnected_t* ev = (wifi_event_sta_disconnected_t*)data;
         ESP_LOGW(TAG, "STA disconnected (reason=%d)", ev ? ev->reason : -1);
-        ESP_LOGW(TAG, "WTL t=%lld sta_disc reason=%d assoc_age_ms=%lld",
-                 (long long)(esp_timer_get_time() / 1000), ev ? (int)ev->reason : -1,
-                 (long long)((esp_timer_get_time() - s_sta_assoc_us) / 1000));
+        wifi_timeline_note(WTL_DISC, ev ? (int)ev->reason : -1, 0);
         request_sta_reconnect("disconnect event");
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
         wifi_event_sta_connected_t* ev = (wifi_event_sta_connected_t*)data;
-        s_sta_assoc_us = esp_timer_get_time();
-        ESP_LOGI(TAG, "WTL t=%lld sta_assoc bssid=" MACSTR " ch=%u aid=%u",
-                 (long long)(s_sta_assoc_us / 1000), MAC2STR(ev->bssid), (unsigned)ev->channel, (unsigned)ev->aid);
+        wifi_timeline_note(WTL_ASSOC, (int)ev->aid, (int)ev->bssid[5]);
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t* ev = (ip_event_got_ip_t*)data;
         ESP_LOGI(TAG, "IP: " IPSTR, IP2STR(&ev->ip_info.ip));
-        ESP_LOGI(TAG, "WTL t=%lld dhcp_ack ip=" IPSTR " gw=" IPSTR " assoc_to_ack_ms=%lld",
-                 (long long)(esp_timer_get_time() / 1000), IP2STR(&ev->ip_info.ip), IP2STR(&ev->ip_info.gw),
-                 (long long)((esp_timer_get_time() - s_sta_assoc_us) / 1000));
+        wifi_timeline_note(WTL_DHCP_ACK, (int)(ev->ip_info.ip.addr >> 24), 0);
         g_wifi_connected = true;
 #if WIFI_NO_TEARDOWN_ROLE_SWITCH
         if (g_sta_netif && !g_ap_active) esp_netif_set_default_netif(g_sta_netif);
@@ -1669,6 +1693,20 @@ static void log_tx_probe() {
     log_netif_state();
 }
 
+void wifi_timeline_sample_dhcp() {
+    if (!g_sta_netif) return;
+    struct netif* n = (struct netif*)esp_netif_get_netif_impl(g_sta_netif);
+    if (!n) return;
+    const struct dhcp* d = netif_dhcp_data(n);
+    if (!d) return;
+    static int s_last_state = -1;
+    static int s_last_tries = -1;
+    if (d->state == s_last_state && d->tries == s_last_tries) return;
+    s_last_state = d->state;
+    s_last_tries = d->tries;
+    wifi_timeline_note(WTL_DHCP_STATE, (int)d->state, (int)d->tries);
+}
+
 static bool sta_has_ip() {
     if (!g_sta_netif) return false;
     esp_netif_ip_info_t info;
@@ -1690,6 +1728,7 @@ static void wifi_supervisor_task(void* arg) {
 
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(2000));
+        wifi_timeline_sample_dhcp();
 
         const bool sta_up = g_wifi_connected && sta_has_ip();
 

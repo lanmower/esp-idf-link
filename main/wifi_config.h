@@ -46,4 +46,9 @@ void      wifi_log_peer_loss_state();
 void      wifi_get_sta_mac(uint8_t out_mac[kMacLen]);
 void      wifi_start_supervisor(const char* ssid);
 
+enum WifiTimelineKind : unsigned { WTL_ASSOC = 1, WTL_DHCP_ACK, WTL_DISC, WTL_DHCP_STATE, WTL_JOIN_OK, WTL_JOIN_TIMEOUT };
+void      wifi_timeline_note(WifiTimelineKind kind, int a, int b);
+void      wifi_timeline_sample_dhcp();
+int       wifi_timeline_json(char* out, unsigned cap);
+
 #endif

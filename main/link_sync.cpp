@@ -169,6 +169,8 @@ static LtmpGate s_ltmpGate;
 struct MetroStats { uint32_t fired; int64_t last; int64_t worst; double mean; double rms; };
 MetroStats metro_stats();
 
+static char s_wtl_reply[1536];
+
 static void status_responder_task(void*) {
     int rs = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (rs < 0) { vTaskDelete(NULL); return; }
@@ -187,6 +189,11 @@ static void status_responder_task(void*) {
         socklen_t sl = sizeof src;
         int n = recvfrom(rs, req, sizeof req, 0, (struct sockaddr*)&src, &sl);
         if (n < 0) continue;
+        if (n == 3 && memcmp(req, "WTL", 3) == 0) {
+            const int wlen = wifi_timeline_json(s_wtl_reply, sizeof s_wtl_reply);
+            sendto(rs, s_wtl_reply, wlen > 0 ? (size_t)wlen : 0, 0, (struct sockaddr*)&src, sl);
+            continue;
+        }
         note_telemetry_subscriber();
         if (!g_link) {
             int len = snprintf(reply, sizeof reply, "{\"link\":false}\n");

@@ -235,19 +235,18 @@ extern "C" void app_main() {
         wifi_connect_sta("ticker", "", best_bssid);
         int wait = 0;
         while (!wifi_is_connected() && wait < 60) {
+            wifi_timeline_sample_dhcp();
             vTaskDelay(pdMS_TO_TICKS(500));
             wait++;
         }
-        const long long join_waited_ms = (long long)((esp_timer_get_time() - join_t0_us) / 1000);
+        const int join_waited_ms = (int)((esp_timer_get_time() - join_t0_us) / 1000);
         if (!wifi_is_connected()) {
-            ESP_LOGW(TAG, "WTL t=%lld join_timeout waited_ms=%lld host_fallback",
-                     (long long)(esp_timer_get_time() / 1000), join_waited_ms);
+            wifi_timeline_note(WTL_JOIN_TIMEOUT, join_waited_ms, 0);
             ESP_LOGW(TAG, "Could not join 'ticker', hosting instead");
             wifi_start_link_ap("ticker");
             wifi_start_link_relay();
         } else {
-            ESP_LOGI(TAG, "WTL t=%lld join_ok waited_ms=%lld",
-                     (long long)(esp_timer_get_time() / 1000), join_waited_ms);
+            wifi_timeline_note(WTL_JOIN_OK, join_waited_ms, 0);
             ESP_LOGI(TAG, "Joined 'ticker' network");
             wifi_join_link_multicast();
         }
