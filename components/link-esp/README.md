@@ -71,12 +71,20 @@ Measured on ESP32 with IDF 6.2, Link 5.0b4:
 | Ticker firmware image | 1,141,705 B (1,313,133 B on Link 3.0.3, mostly a `std::stringstream` no longer linked) |
 
 `tools/qemu-link-mesh-witness.sh` (root, iproute2, docker; CI job
-`qemu-link-mesh-witness`) puts two emulated ESP32s and a desktop build of official Link
-(`tools/link_host_peer.cpp`) on one bridge. All three must see two peers, and each ESP32's
-beat phase must match the desktop peer's at the same moment. A tempo set on the desktop
-must reach both ESP32s, and one set on an ESP32 must reach the desktop. Measured in
-emulation: joined in 1.9 s, phase within 2.5-3.2 ms at 120 BPM. That is an upper bound,
-because it includes the emulated UART delay.
+`qemu-link-mesh-witness`) puts four Link peers from three implementations on one bridge:
+- two emulated ESP32s running this component;
+- a desktop build of official Link (`tools/link_host_peer.cpp`);
+- fm1-base's C port of Link, the code an SMK-37 or FM-1 runs (`tools/fm1_link_peer.c`
+  drives `link/link.c`, fetched at a pinned commit, never vendored).
+
+All four must see three peers. Each ESP32's beat phase and fm1-base's must match the
+desktop peer's at the same moment. A tempo committed by the desktop, by an ESP32 or by
+fm1-base must reach every other peer. Measured: joined in 4.0 s; ESP32 phase within
+1.5-2.0 ms median (7.3 ms worst) at 120 BPM, an upper bound because it includes the
+emulated UART delay; fm1-base within 1.3-1.4 ms. Without the emulators, fm1-base and
+official Link on one host agree within ±0.12 ms (median under 0.02 ms), so the mesh
+figure comes from measuring through the emulated ESP32s. `FM1_BASE_COMMIT=none` leaves
+fm1-base out.
 
 ## Many devices in one session
 
@@ -113,22 +121,24 @@ C++ exceptions) does not run on that chip. Two routes:
      ARP, DHCP, IGMP and UDP, and no TCP.
 
    It also ships a C port of the Link protocol (`link/`, `link = true`, GPL-3.0-only for
-   the whole firmware). Its README gives 139 KB of flash and 29 KB of RAM for
-   `examples/link` on the own stack. What's missing for an SMK-37 Link firmware:
+   the whole firmware): integer-only, no sockets or threads, driven by `lk_rx` and
+   `lk_poll` from the main loop. Its README gives 139 KB of flash and 29 KB of RAM for
+   `examples/link` on the own stack. That port already joins this mesh: the mesh witness
+   runs it beside the ESP32s and official Link, and it agrees on peers, phase and tempo
+   both ways (above). What's missing for an SMK-37 Link firmware:
    - felucca-bsp lists the SMK-37 Elite as "Planned. Not started."
    - The SMK-37 board layer (key matrix, analog inputs, display, pad LEDs, flash map)
      comes from the fm1-to-smk37 kit, and the Felucca `smk37` branch is its reference.
    - No source says whether the SMK-37's Wi-Fi RF path works.
-   - fm1-base's own stack is documented as WPA2-PSK. The ticker SSID is open, so joining
-     the ticker mesh needs open-network support or a WPA2 SSID.
+   - fm1-base's own stack joins only WPA2-PSK (CCMP) networks. It lists open networks
+     (`wifi/wifi_nets.c`), but `wc_request` in `device/wifi_own.c` refuses a join without
+     a password. The ticker SSID is open, so joining the ticker mesh needs open-network
+     support there, or a WPA2 SSID on both the ticker and aloopprime sides.
+   - fm1-base's Link counts the phase from session beat 0 (`lk_phase(lk_beat_at(t), q)`),
+     as official Link's `beatAtTime(t, q)` does. It keeps 8 peers (`LK_PEERS`).
    - [fm1-emu](https://github.com/joakimeriksson/fm1-emu) (MIT) emulates the SMK-37
      panel, but not networking or MIDI out.
 
-   Interop checks for such a port:
-   - The announcement bytes must match `tools/link-payload-wire-witness.sh`'s golden
-     output of official Link.
-   - Phase agreement must hold against official Link, as `tools/qemu-link-mesh-witness.sh`
-     checks for the ESP32.
 2. **Bridge (works today).** An ESP32 runs `examples/minimal` and the keyboard follows its
    MIDI clock. Set the keyboard to external clock. The SMK-37 Pro and Elite have no DIN
    MIDI input, so a bridge reaches them through one of these:
