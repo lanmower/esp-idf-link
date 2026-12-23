@@ -193,6 +193,9 @@ jobs:
       - name: Link measurement timer witness
         run: bash tools/link-measurement-timer-witness.sh
 
+      - name: Link payload wire witness
+        run: bash tools/link-payload-wire-witness.sh
+
       - name: Link session log witness
         run: bash tools/link-session-log-witness.sh
 

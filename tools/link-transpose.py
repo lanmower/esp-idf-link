@@ -490,6 +490,96 @@ patch("link/Sessions.hpp",
     LINK_SESS_NOTE(6, id.data(), mCurrent.sessionId.data(), 0);
 """)
 
+# --- Link task stack: PeerState payload --------------------------------------------------
+# Upstream builds the announcement payload as a nested Payload<...> by value, through an
+# operator+ chain that copies every partial payload: the -fstack-usage frame of
+# toPayload(PeerState) was 3200 B on xtensa (2736 B with one makePayload), the largest on
+# the Link task. Its one consumer (sendUdpMessage -> encodeMessage) needs only
+# sizeInByteStream and toNetworkByteStream, so toPayload returns a view over the PeerState
+# that serializes the same eight entries, in the same order, through the same PayloadEntry
+# rules (a zero-size entry is counted in sizeInByteStream and skipped on the wire), one
+# entry at a time. tools/link-payload-wire-witness.sh holds the upstream bytes. The "::" /
+# "0.0.0.0" placeholders are the default v6/v4 addresses, without a string parse per
+# announcement.
+patch("link/PeerState.hpp",
+      """  friend auto toPayload(const PeerState& state)
+    -> decltype(std::declval<NodeState::Payload>()
+                + discovery::makePayload(MeasurementEndpointV4{{}})
+                + discovery::makePayload(MeasurementEndpointV6{{}})
+                + discovery::makePayload(AudioEndpointV4{{}})
+                + discovery::makePayload(AudioEndpointV6{{}}))
+  {
+    // This implements a switch if either an IPv4 or IPv6 endpoint is serialized.
+    // MeasurementEndpoints that contain an endpoint that does not match the IP protocol
+    // version return a sizeInByteStream() of zero and won't be serialized.
+    return toPayload(state.nodeState)
+           + discovery::makePayload(MeasurementEndpointV4{state.measurementEndpoint})
+           + discovery::makePayload(MeasurementEndpointV6{state.measurementEndpoint})
+           + discovery::makePayload(AudioEndpointV4{
+             state.audioEndpoint
+               ? *state.audioEndpoint
+               : discovery::UdpEndpoint{discovery::makeAddress("::"), {}}})
+           + discovery::makePayload(AudioEndpointV6{
+             state.audioEndpoint
+               ? *state.audioEndpoint
+               : discovery::UdpEndpoint{discovery::makeAddress("0.0.0.0"), {}}
+
+           });
+  }""",
+      """  // Serializes as upstream's NodeState payload + mep4 + mep6 + aep4 + aep6 would, one
+  // entry at a time. An endpoint whose IP version does not match its entry has
+  // sizeInByteStream() zero and is not written, which switches between v4 and v6.
+  struct PayloadView
+  {
+    const PeerState& state;
+
+    template <typename Fn>
+    void forEachEntry(Fn&& fn) const
+    {
+      using discovery::PayloadEntry;
+      const NodeState& node = state.nodeState;
+      const discovery::UdpEndpoint audio4 =
+        state.audioEndpoint ? *state.audioEndpoint
+                            : discovery::UdpEndpoint{discovery::IpAddressV6{}, 0};
+      const discovery::UdpEndpoint audio6 =
+        state.audioEndpoint ? *state.audioEndpoint
+                            : discovery::UdpEndpoint{discovery::IpAddressV4{}, 0};
+      fn(PayloadEntry<Timeline>{node.timeline});
+      fn(PayloadEntry<SessionMembership>{SessionMembership{node.sessionId}});
+      fn(PayloadEntry<StartStopState>{node.startStopState});
+      fn(PayloadEntry<NodeState::OptionalArrangementTimelineEntry>{
+        NodeState::OptionalArrangementTimelineEntry{node.arrangementTimeline}});
+      fn(PayloadEntry<MeasurementEndpointV4>{
+        MeasurementEndpointV4{state.measurementEndpoint}});
+      fn(PayloadEntry<MeasurementEndpointV6>{
+        MeasurementEndpointV6{state.measurementEndpoint}});
+      fn(PayloadEntry<AudioEndpointV4>{AudioEndpointV4{audio4}});
+      fn(PayloadEntry<AudioEndpointV6>{AudioEndpointV6{audio6}});
+    }
+
+    friend std::size_t sizeInByteStream(const PayloadView& view)
+    {
+      std::size_t size = 0;
+      view.forEachEntry([&](const auto& entry) { size += sizeInByteStream(entry); });
+      return size;
+    }
+
+    template <typename It>
+    friend It toNetworkByteStream(const PayloadView& view, It out)
+    {
+      view.forEachEntry(
+        [&](const auto& entry) { out = toNetworkByteStream(entry, std::move(out)); });
+      return out;
+    }
+  };
+
+  friend PayloadView toPayload(const PeerState& state) { return {state}; }""")
+# 224.76.78.75 as a constant: multicastEndpointV4() runs on every announcement and parsed
+# the dotted string each time.
+patch("discovery/IpInterface.hpp",
+      """  return {makeAddress("224.76.78.75"), 20808};""",
+      """  return {IpAddressV4{0xE04C4E4Bu}, 20808}; // 224.76.78.75""")
+
 # --- ESP32 platform layer --------------------------------------------------------------
 patch("platforms/esp32/ScanIpIfAddrs.hpp",
       """          if (esp_netif_is_netif_up(esp_netif))

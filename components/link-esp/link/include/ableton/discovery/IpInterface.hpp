@@ -29,7 +29,7 @@ namespace discovery
 
 inline UdpEndpoint multicastEndpointV4()
 {
-  return {makeAddress("224.76.78.75"), 20808};
+  return {IpAddressV4{0xE04C4E4Bu}, 20808}; // 224.76.78.75
 }
 
 inline UdpEndpoint multicastEndpointV6(uint64_t scopeId)
