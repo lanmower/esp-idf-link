@@ -21,9 +21,8 @@
 
 #include <ableton/link/PeerState.hpp>
 #include <ableton/util/Injected.hpp>
+#include <ableton/platforms/esp32/Hooks.hpp>
 #include <cassert>
-
-extern "C" void wifi_link_peer_mep_offlink(unsigned ip, unsigned port);
 
 namespace ableton
 {
@@ -36,27 +35,34 @@ namespace link
 // SessionTimelineCallback is invoked with a session id and a timeline
 // whenever a new combination of these values is seen
 //
-// SessionStartStopStateCallback is invoked with a session id and a startStopState
-// whenever a new combination of these values is seen
+// SessionStartStopStateCallback is invoked with a session id, a startStopState and an
+// optional arrangementTimeline whenever a new combination of these values is seen. Both
+// values originate from the same peer state, so the callee can tell whether a start/stop
+// arrived together with an arrangement or without an attached arrangement.
 
 template <typename IoContext,
-  typename SessionMembershipCallback,
-  typename SessionTimelineCallback,
-  typename SessionStartStopStateCallback>
+          typename SessionMembershipCallback,
+          typename SessionTimelineCallback,
+          typename SessionStartStopStateCallback,
+          typename AudioEndpointCallback>
 class Peers
 {
   // non-movable private implementation type
   struct Impl;
 
 public:
-  using Peer = std::pair<PeerState, asio::ip::address>;
+  using Peer = std::pair<PeerState, discovery::IpAddress>;
 
   Peers(util::Injected<IoContext> io,
-    SessionMembershipCallback membership,
-    SessionTimelineCallback timeline,
-    SessionStartStopStateCallback startStop)
-    : mpImpl(std::make_shared<Impl>(
-        std::move(io), std::move(membership), std::move(timeline), std::move(startStop)))
+        SessionMembershipCallback membership,
+        SessionTimelineCallback timeline,
+        SessionStartStopStateCallback startStop,
+        AudioEndpointCallback audioEndpoint)
+    : mpImpl(std::make_shared<Impl>(std::move(io),
+                                    std::move(membership),
+                                    std::move(timeline),
+                                    std::move(startStop),
+                                    std::move(audioEndpoint)))
   {
   }
 
@@ -77,8 +83,10 @@ public:
   {
     using namespace std;
     auto peerVec = sessionPeers(sid);
-    auto last = unique(begin(peerVec), end(peerVec),
-      [](const Peer& a, const Peer& b) { return a.first.ident() == b.first.ident(); });
+    auto last = unique(begin(peerVec),
+                       end(peerVec),
+                       [](const Peer& a, const Peer& b)
+                       { return a.first.ident() == b.first.ident(); });
     return static_cast<size_t>(distance(begin(peerVec), last));
   }
 
@@ -108,10 +116,7 @@ public:
       remove_if(begin(peerVec), end(peerVec), SessionMemberPred{sid}), end(peerVec));
   }
 
-  void resetPeers()
-  {
-    mpImpl->mPeers.clear();
-  }
+  void resetPeers() { mpImpl->mPeers.clear(); }
 
   // Observer type that monitors peer discovery on a particular
   // gateway and relays the information to a Peers instance.
@@ -121,7 +126,7 @@ public:
     using GatewayObserverNodeState = PeerState;
     using GatewayObserverNodeId = NodeId;
 
-    GatewayObserver(std::shared_ptr<Impl> pImpl, asio::ip::address addr)
+    GatewayObserver(std::shared_ptr<Impl> pImpl, discovery::IpAddress addr)
       : mpImpl(std::move(pImpl))
       , mAddr(std::move(addr))
     {
@@ -149,29 +154,29 @@ public:
       auto pImpl = observer.mpImpl;
       auto addr = observer.mAddr;
       assert(pImpl);
-      pImpl->sawPeerOnGateway(std::move(state), std::move(addr));
+      pImpl->sawPeerOnGateway(state, std::move(addr));
     }
 
     friend void peerLeft(GatewayObserver& observer, const NodeId& id)
     {
       auto pImpl = observer.mpImpl;
       auto addr = observer.mAddr;
-      pImpl->peerLeftGateway(std::move(id), std::move(addr));
+      pImpl->peerLeftGateway(id, std::move(addr));
     }
 
     friend void peerTimedOut(GatewayObserver& observer, const NodeId& id)
     {
       auto pImpl = observer.mpImpl;
       auto addr = observer.mAddr;
-      pImpl->peerLeftGateway(std::move(id), std::move(addr));
+      pImpl->peerLeftGateway(id, std::move(addr));
     }
 
     std::shared_ptr<Impl> mpImpl;
-    asio::ip::address mAddr;
+    discovery::IpAddress mAddr;
   };
 
   // Factory function for the gateway observer
-  friend GatewayObserver makeGatewayObserver(Peers& peers, asio::ip::address addr)
+  friend GatewayObserver makeGatewayObserver(Peers& peers, discovery::IpAddress addr)
   {
     return GatewayObserver{peers.mpImpl, std::move(addr)};
   }
@@ -180,50 +185,47 @@ private:
   struct Impl
   {
     Impl(util::Injected<IoContext> io,
-      SessionMembershipCallback membership,
-      SessionTimelineCallback timeline,
-      SessionStartStopStateCallback startStop)
+         SessionMembershipCallback membership,
+         SessionTimelineCallback timeline,
+         SessionStartStopStateCallback startStop,
+         AudioEndpointCallback audioEndpointCallback)
       : mIo(std::move(io))
       , mSessionMembershipCallback(std::move(membership))
       , mSessionTimelineCallback(std::move(timeline))
       , mSessionStartStopStateCallback(std::move(startStop))
+      , mAudioEndpointCallback(std::move(audioEndpointCallback))
     {
     }
 
-    static bool isEndpointOnGatewayLink(
-      const asio::ip::udp::endpoint& ep, const asio::ip::address& gatewayAddr)
-    {
-      if (!ep.address().is_v4() || !gatewayAddr.is_v4())
-      {
-        return true;
-      }
-      const auto peerNet = ep.address().to_v4().to_uint() & 0xffffff00u;
-      const auto gatewayNet = gatewayAddr.to_v4().to_uint() & 0xffffff00u;
-      return peerNet == gatewayNet;
-    }
-
-    void sawPeerOnGateway(PeerState peerState, asio::ip::address gatewayAddr)
+    void sawPeerOnGateway(PeerState peerState, discovery::IpAddress gatewayAddr)
     {
       using namespace std;
 
-      if (!isEndpointOnGatewayLink(peerState.endpoint, gatewayAddr))
+#if LINK_ESP_DIAG
       {
-        wifi_link_peer_mep_offlink(
-          peerState.endpoint.address().is_v4()
-            ? peerState.endpoint.address().to_v4().to_uint()
-            : 0u,
-          peerState.endpoint.port());
+        const auto& mep = peerState.measurementEndpoint;
+        if (mep.address().is_v4() && gatewayAddr.is_v4()
+            && (mep.address().to_v4().to_uint() & 0xffffff00u)
+                 != (gatewayAddr.to_v4().to_uint() & 0xffffff00u))
+        {
+          wifi_link_peer_mep_offlink(mep.address().to_v4().to_uint(), mep.port());
+        }
       }
+#endif
 
       const auto peerSession = peerState.sessionId();
       const auto peerTimeline = peerState.timeline();
       const auto peerStartStopState = peerState.startStopState();
+      const auto peerArrangementTimeline = peerState.arrangementTimeline();
 
       bool isNewSessionTimeline = !sessionTimelineExists(peerSession, peerTimeline);
       bool isNewSessionStartStopState =
         !sessionStartStopStateExists(peerSession, peerStartStopState);
+      bool isNewSessionArrangementTimeline =
+        peerArrangementTimeline
+        && !sessionArrangementTimelineExists(peerSession, peerArrangementTimeline);
 
-      auto peer = make_pair(std::move(peerState), std::move(gatewayAddr));
+      auto peer = make_pair(peerState, gatewayAddr);
       const auto idRange = equal_range(begin(mPeers), end(mPeers), peer, PeerIdComp{});
 
       bool didSessionMembershipChange = false;
@@ -237,9 +239,10 @@ private:
       {
         // We've seen this peer before... does it have a new session?
         didSessionMembershipChange =
-          all_of(idRange.first, idRange.second, [&peerSession](const Peer& test) {
-            return test.first.sessionId() != peerSession;
-          });
+          all_of(idRange.first,
+                 idRange.second,
+                 [&peerSession](const Peer& test)
+                 { return test.first.sessionId() != peerSession; });
 
         // was it on this gateway?
         const auto addrRange =
@@ -267,24 +270,32 @@ private:
       // A new timeline can cause a session Id change which will prevent processing the
       // new start stop state. By handling the start stop state after the timeline we
       // assure that the start stop state is processed with the correct session Id.
-      if (isNewSessionStartStopState)
+      //
+      // The arrangement timeline is delivered in the same callback so the Controller can
+      // tell whether a start/stop arrived together with an arrangement.
+      if (isNewSessionStartStopState || isNewSessionArrangementTimeline)
       {
-        mSessionStartStopStateCallback(peerSession, peerStartStopState);
+        mSessionStartStopStateCallback(
+          peerSession, peerStartStopState, peerArrangementTimeline);
       }
 
       if (didSessionMembershipChange)
       {
         mSessionMembershipCallback();
       }
+
+      mAudioEndpointCallback(peerState.ident(), peerState.audioEndpoint, gatewayAddr);
     }
 
-    void peerLeftGateway(const NodeId& nodeId, const asio::ip::address& gatewayAddr)
+    void peerLeftGateway(const NodeId& nodeId, const discovery::IpAddress& gatewayAddr)
     {
       using namespace std;
 
-      auto it = find_if(begin(mPeers), end(mPeers), [&](const Peer& peer) {
-        return peer.first.ident() == nodeId && peer.second == gatewayAddr;
-      });
+      auto it =
+        find_if(begin(mPeers),
+                end(mPeers),
+                [&](const Peer& peer)
+                { return peer.first.ident() == nodeId && peer.second == gatewayAddr; });
 
       bool didSessionMembershipChange = false;
       if (it != end(mPeers))
@@ -299,14 +310,15 @@ private:
       }
     }
 
-    void gatewayClosed(const asio::ip::address& gatewayAddr)
+    void gatewayClosed(const discovery::IpAddress& gatewayAddr)
     {
       using namespace std;
 
-      mPeers.erase(
-        remove_if(begin(mPeers), end(mPeers),
-          [&gatewayAddr](const Peer& peer) { return peer.second == gatewayAddr; }),
-        end(mPeers));
+      mPeers.erase(remove_if(begin(mPeers),
+                             end(mPeers),
+                             [&gatewayAddr](const Peer& peer)
+                             { return peer.second == gatewayAddr; }),
+                   end(mPeers));
 
       mSessionMembershipCallback();
     }
@@ -315,23 +327,37 @@ private:
     bool hasPeerWith(const SessionId& sessionId, Predicate predicate)
     {
       using namespace std;
-      return find_if(begin(mPeers), end(mPeers), [&](const Peer& peer) {
-        return peer.first.sessionId() == sessionId && predicate(peer.first);
-      }) != end(mPeers);
+      return find_if(
+               begin(mPeers),
+               end(mPeers),
+               [&](const Peer& peer)
+               { return peer.first.sessionId() == sessionId && predicate(peer.first); })
+             != end(mPeers);
     }
 
     bool sessionTimelineExists(const SessionId& session, const Timeline& timeline)
     {
       return hasPeerWith(session,
-        [&](const PeerState& peerState) { return peerState.timeline() == timeline; });
+                         [&](const PeerState& peerState)
+                         { return peerState.timeline() == timeline; });
     }
 
-    bool sessionStartStopStateExists(
-      const SessionId& sessionId, const StartStopState& startStopState)
+    bool sessionStartStopStateExists(const SessionId& sessionId,
+                                     const StartStopState& startStopState)
     {
-      return hasPeerWith(sessionId, [&](const PeerState& peerState) {
-        return peerState.startStopState() == startStopState;
-      });
+      return hasPeerWith(sessionId,
+                         [&](const PeerState& peerState)
+                         { return peerState.startStopState() == startStopState; });
+    }
+
+    bool sessionArrangementTimelineExists(
+      const SessionId& sessionId,
+      const std::optional<ArrangementTimeline>& arrangementTimeline)
+    {
+      return hasPeerWith(
+        sessionId,
+        [&](const PeerState& peerState)
+        { return peerState.arrangementTimeline() == arrangementTimeline; });
     }
 
     struct PeerIdComp
@@ -354,15 +380,13 @@ private:
     SessionMembershipCallback mSessionMembershipCallback;
     SessionTimelineCallback mSessionTimelineCallback;
     SessionStartStopStateCallback mSessionStartStopStateCallback;
+    AudioEndpointCallback mAudioEndpointCallback;
     std::vector<Peer> mPeers; // sorted by peerId, unique by (peerId, addr)
   };
 
   struct SessionMemberPred
   {
-    bool operator()(const Peer& peer) const
-    {
-      return peer.first.sessionId() == sid;
-    }
+    bool operator()(const Peer& peer) const { return peer.first.sessionId() == sid; }
 
     const SessionId& sid;
   };
@@ -371,20 +395,26 @@ private:
 };
 
 template <typename Io,
-  typename SessionMembershipCallback,
-  typename SessionTimelineCallback,
-  typename SessionStartStopStateCallback>
+          typename SessionMembershipCallback,
+          typename SessionTimelineCallback,
+          typename SessionStartStopStateCallback,
+          typename AudioEndpointCallback>
 Peers<Io,
-  SessionMembershipCallback,
-  SessionTimelineCallback,
-  SessionStartStopStateCallback>
+      SessionMembershipCallback,
+      SessionTimelineCallback,
+      SessionStartStopStateCallback,
+      AudioEndpointCallback>
 makePeers(util::Injected<Io> io,
-  SessionMembershipCallback membershipCallback,
-  SessionTimelineCallback timelineCallback,
-  SessionStartStopStateCallback startStopStateCallback)
+          SessionMembershipCallback membershipCallback,
+          SessionTimelineCallback timelineCallback,
+          SessionStartStopStateCallback startStopStateCallback,
+          AudioEndpointCallback audioEndpointCallback)
 {
-  return {std::move(io), std::move(membershipCallback), std::move(timelineCallback),
-    std::move(startStopStateCallback)};
+  return {std::move(io),
+          std::move(membershipCallback),
+          std::move(timelineCallback),
+          std::move(startStopStateCallback),
+          std::move(audioEndpointCallback)};
 }
 
 } // namespace link

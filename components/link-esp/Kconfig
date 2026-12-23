@@ -4,8 +4,9 @@ menu "Ableton Link"
         prompt "Link task affinity"
         default LINK_TASK_AFFINITY_CPU0
         help
-            Allows setting Link tasks affinity, i.e. whether the task is pinned to
-            CPU0, pinned to CPU1, or allowed to run on any CPU.
+            Core the Link network task and its callback dispatcher are pinned to.
+            Ignored on single-core targets. Put Link on the core that does NOT run
+            your timing-critical clock/MIDI task.
 
         config LINK_TASK_AFFINITY_NO_AFFINITY
             bool "No affinity"
@@ -13,7 +14,74 @@ menu "Ableton Link"
             bool "CPU0"
         config LINK_TASK_AFFINITY_CPU1
             bool "CPU1"
-            
+            depends on !FREERTOS_UNICORE
+
     endchoice
+
+    config LINK_ESP_TASK_STACK
+        int "Link network task stack (bytes)"
+        default 6144
+        range 4096 16384
+        help
+            The task blocks in io_context::run(); every Link handler runs on it.
+
+    config LINK_ESP_TASK_PRIORITY
+        int "Link network task priority"
+        default 2
+        range 1 24
+        help
+            Keep it below the task that emits clock/MIDI and above background
+            logging, so a ping reply is not time-sliced behind a log flush.
+
+    config LINK_ESP_DISPATCH_STACK
+        int "Link callback dispatcher stack (bytes)"
+        default 2048
+        range 1536 8192
+
+    config LINK_ESP_DISPATCH_PRIORITY
+        int "Link callback dispatcher priority"
+        default 1
+        range 0 24
+        help
+            Carries a commitAudioSessionState()/enable() from the application to the
+            Link task. Upstream runs it at the idle priority, where any busy priority-1
+            task delays a tempo or phase commit.
+
+    config LINK_ESP_SEND_ATTEMPTS
+        int "send_to() attempts per datagram"
+        default 3
+        range 1 8
+        help
+            lwIP reports ENOMEM while its pbuf pool or the Wi-Fi TX queue is full.
+            A short bounded retry delivers most of those datagrams.
+
+    config LINK_ESP_MEASUREMENT_RETRIES
+        int "Ping retries before a session measurement fails"
+        default 12
+        range 5 40
+        help
+            Upstream: 5 x 50 ms. Over a busy 2.4 GHz link that fails joins whose
+            pongs are merely late.
+
+    config LINK_ESP_MEASUREMENT_RETRY_MS
+        int "Ping retry interval (ms)"
+        default 250
+        range 50 1000
+
+    config LINK_ESP_SEND_HOOK
+        bool "Call wifi_link_multicast_forward()/wifi_link_send_backoff() (app-defined)"
+        default n
+        help
+            For applications that bridge Link multicast across an ESP32 SoftAP (which
+            does not forward multicast between the AP and its stations). The
+            application must define both functions.
+
+    config LINK_ESP_DIAG_HOOKS
+        bool "Call the wifi_link_* diagnostic tallies (app-defined)"
+        default n
+        help
+            Per-datagram, per-ping and per-session counters for debugging discovery.
+            The application must define every wifi_link_* function and g_link_*
+            counter declared in ableton/platforms/esp32/Hooks.hpp. Off: compiled out.
 
 endmenu

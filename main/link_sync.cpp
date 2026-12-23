@@ -578,7 +578,6 @@ static void link_diag_dump(const LinkDiagSnapshot& snap) {
 extern volatile uint32_t g_link_send_hook_calls;
 extern volatile uint32_t g_link_send_last_dstip;
 extern volatile uint32_t g_link_send_last_dport;
-extern volatile uint32_t g_link_pump_calls;
 extern volatile uint32_t g_link_scan_calls;
 extern volatile uint32_t g_link_scan_last_ip;
 extern volatile uint32_t g_link_scan_last_count;
@@ -788,7 +787,6 @@ void handle_link_sync(bool& was_connected, int64_t& start_wait_time, bool& force
     extern volatile uint32_t g_link_send_hook_calls;
     extern volatile uint32_t g_link_send_last_dstip;
     extern volatile uint32_t g_link_send_last_dport;
-    extern volatile uint32_t g_link_pump_calls;
     extern volatile uint32_t g_link_scan_calls;
     extern volatile uint32_t g_link_scan_last_ip;
     extern volatile uint32_t g_link_scan_last_count;

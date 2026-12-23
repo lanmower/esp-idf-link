@@ -1,11 +1,16 @@
 # Ableton Link
 
 This is the codebase for Ableton Link, a technology that synchronizes musical beat, tempo,
-and phase across multiple applications running on one or more devices. Applications on
-devices connected to a local network discover each other automatically and form a musical
-session in which each participant can perform independently: anyone can start or stop
-while still staying in time. Anyone can change the tempo, the others will follow. Anyone
-can join or leave without disrupting the session.
+phase, and optionally start/stop state and arrangement position across multiple applications
+running on one or more devices. Applications on devices connected to a local network
+discover each other automatically and form a musical session in which each participant can
+perform independently. Anyone can change the tempo, and the others will follow.
+Participants can optionally synchronize starting and stopping, as well as their position
+in an arrangement. Anyone can join or leave without disrupting the session.
+
+Link also supports sharing audio between applications in a Link session. Applications can
+announce and discover audio channels and exchange audio aligned to the shared musical
+timeline.
 
 # License
 
@@ -15,7 +20,7 @@ would like to incorporate Link into a proprietary software application, please c
 
 # Building and Running Link Examples
 
-Link relies on `asio-standalone` and `catch` as submodules. After checking out the
+Link relies on `asio-standalone` as a submodule. After checking out the
 main repositories, those submodules have to be loaded using
 
 ```
@@ -42,12 +47,19 @@ The output binaries for the example applications and the unit-tests will be plac
 To make sure users have the best possible experience using Link it is important all apps
 supporting Link behave consistently. This includes for example playing in sync with other
 apps as well as not hijacking a jams tempo when joining. To make sure your app behaves as
-intended make sure it complies to the [Test Plan](TEST-PLAN.md).
+intended make sure it complies to the [Test Plan](https://ableton.github.io/link/#test-plan).
 
 ## Building Link
 
 Link is a header-only library, so it should be straightforward to integrate into your
 application.
+When using the basic version of Link, you should include `Link.hpp`. If you want Link with Link
+Audio support, include `LinkAudio.hpp`. The library does not follow the IWYU principles, so
+you will have to include the respective header in every compilation unit.
+
+**Important Note on Header Inclusion:** The Link headers do not follow Include-What-You-Use
+(IWYU) principles. If your application uses Link Audio anywhere, replace every direct
+`Link.hpp` include with `LinkAudio.hpp`.
 
 ### CMake-based Projects
 
@@ -63,14 +75,33 @@ You can optionally have your build target depend on `${link_HEADERS}`, which wil
 the Link headers visible in your IDE. This variable exported to the `PARENT_SCOPE` by
 Link's CMakeLists.txt.
 
+On Windows, define `_WIN32_WINNT`, uniformly for the whole project. Link's own targets
+pin the value for this reason — see `link_pin_win32_winnt` in
+[cmake_include/ConfigureAbletonLink.cmake](cmake_include/ConfigureAbletonLink.cmake).
+
+#### Using your own Asio
+
+By default Link uses the Asio copy in its `Asio-standalone` submodule and configures it
+itself, adding the include directory and the required definitions to every target that
+links `Ableton::Link`. Part of that configuration is `ASIO_VERSION_NAMESPACE`, which
+compiles Asio's symbols into an inline namespace so that Link's copy cannot clash with
+another Asio elsewhere in your process.
+
+If your project already provides Asio and you want Link to use that copy instead, set
+`LINK_USE_BUNDLED_ASIO` to `OFF` before including `AbletonLinkConfig.cmake`. Configure
+Asio by defining `ASIO_STANDALONE=1` and `ASIO_NO_TYPEID=1`. We recommend defining
+`ASIO_VERSION_NAMESPACE=my_project_link_Asio` to prevent ODR violations.
+
 ### Other Build Systems
 
 To include the Link library in your non CMake project, you must do the following:
 
- - Add the `link/include` and `modules/asio-standalone/asio/include` directories to your
-   list of include paths
+ - Add the `include` and `modules/Asio-standalone/include` directories to your list of
+   include paths.
  - Define `LINK_PLATFORM_MACOSX=1`, `LINK_PLATFORM_LINUX=1`, or `LINK_PLATFORM_WINDOWS=1`,
    depending on which platform you are building on.
+ - Configure Asio as described in [**Using your own Asio**](#using-your-own-Asio).
+ - On Windows, additionally define `INCL_EXTRA_HTON_FUNCTIONS=1` and `_WIN32_WINNT`
 
 If you get any compiler errors/warnings, have a look at
 [compile-flags.cmake](cmake_include/ConfigureCompileFlags.cmake), which might provide some
@@ -80,12 +111,12 @@ insight as to the compiler flags needed to build Link.
 
 | Platform | Minimum Required     | Optional (only required for examples) |
 |----------|----------------------|---------------------------------------|
-| Windows  | MSVC 2015            | Steinberg ASIO SDK 2.3                |
-| Mac      | Xcode 9.4.1          |                                       |
-| Linux    | Clang 3.6 or GCC 5.2 | libportaudio19-dev                    |
+| Windows  | MSVC 17 2022         | Steinberg ASIO SDK 2.3                |
+| Mac      | Xcode 16.2.0         |                                       |
+| Linux    | Clang 13 or GCC 10   | libportaudio19-dev                    |
 
 
-Other compilers with good C++11 support should work, but are not verified.
+Other compilers with good C++17 support should work, but are not verified.
 
 iOS developers should not use this repo. See http://ableton.github.io/linkkit for
 information on the LinkKit SDK for iOS.
@@ -96,6 +127,8 @@ An overview of Link concepts can be found at http://ableton.github.io/link. Thos
 are new to Link should start there. The [Link.hpp](include/ableton/Link.hpp) header
 contains the full Link public interface. See the LinkHut projects in this repo for an
 example usage of the `Link` type.
+Similarly, [LinkAudio.hpp](include/ableton/LinkAudio.hpp) contains the documentation for
+the `LinkAudio` type and example usage is implemented in LinkAudioHut.
 
 ## Time and Clocks
 
@@ -108,7 +141,7 @@ implementations. Please see:
 [platforms/darwin/Clock.hpp](include/ableton/platforms/darwin/Clock.hpp)
 - Windows clock implementation in
 [platforms/windows/Clock.hpp](include/ableton/platforms/windows/Clock.hpp)
-- C++ standard library `std::chrono::high_resolution_clock`-based implementation in
+- C++ standard library `std::chrono::steady_clock`-based implementation in
 [platforms/stl/Clock.hpp](include/ableton/platforms/stl/Clock.hpp)
 
 Using the system time correctly in the context of an audio callback gets a little

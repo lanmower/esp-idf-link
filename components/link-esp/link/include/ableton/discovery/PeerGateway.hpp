@@ -22,6 +22,7 @@
 #include <ableton/discovery/UdpMessenger.hpp>
 #include <ableton/discovery/v1/Messages.hpp>
 #include <ableton/util/SafeAsyncHandler.hpp>
+#include <algorithm>
 #include <memory>
 
 namespace ableton
@@ -42,8 +43,8 @@ public:
   using TimerError = typename Timer::ErrorCode;
 
   PeerGateway(util::Injected<Messenger> messenger,
-    util::Injected<PeerObserver> observer,
-    util::Injected<IoContext> io)
+              util::Injected<PeerObserver> observer,
+              util::Injected<IoContext> io)
     : mpImpl(new Impl(std::move(messenger), std::move(observer), std::move(io)))
   {
     mpImpl->listen();
@@ -57,10 +58,7 @@ public:
   {
   }
 
-  void updateState(NodeState state)
-  {
-    mpImpl->updateState(std::move(state));
-  }
+  void updateState(NodeState state) { mpImpl->updateState(std::move(state)); }
 
 private:
   using PeerTimeout = std::pair<typename Timer::TimePoint, NodeId>;
@@ -69,8 +67,8 @@ private:
   struct Impl : std::enable_shared_from_this<Impl>
   {
     Impl(util::Injected<Messenger> messenger,
-      util::Injected<PeerObserver> observer,
-      util::Injected<IoContext> io)
+         util::Injected<PeerObserver> observer,
+         util::Injected<IoContext> io)
       : mMessenger(std::move(messenger))
       , mObserver(std::move(observer))
       , mIo(std::move(io))
@@ -91,10 +89,7 @@ private:
       }
     }
 
-    void listen()
-    {
-      mMessenger->receive(util::makeAsyncSafe(this->shared_from_this()));
-    }
+    void listen() { mMessenger->receive(util::makeAsyncSafe(this->shared_from_this())); }
 
     // Operators for handling incoming messages
     void operator()(const PeerState<NodeState>& msg)
@@ -120,8 +115,15 @@ private:
         // as it will be re-inserted below.
         mPeerTimeouts.erase(existing);
       }
+      else if (mPeerTimeouts.size() >= v1::kMaxPeersPerGateway)
+      {
+        info(mIo->log()) << "Ignoring new peer " << peerId << ": peer limit reached";
+        return;
+      }
 
-      auto newTo = make_pair(mPruneTimer.now() + std::chrono::seconds(ttl), peerId);
+      const auto clampedTtl = (std::min)(ttl, static_cast<int>(v1::kMaxTtl));
+      auto newTo =
+        make_pair(mPruneTimer.now() + std::chrono::seconds(clampedTtl), peerId);
       mPeerTimeouts.insert(
         upper_bound(begin(mPeerTimeouts), end(mPeerTimeouts), newTo, TimeoutCompare{}),
         std::move(newTo));
@@ -150,10 +152,13 @@ private:
       const auto endExpired =
         lower_bound(begin(mPeerTimeouts), end(mPeerTimeouts), test, TimeoutCompare{});
 
-      for_each(begin(mPeerTimeouts), endExpired, [this](const PeerTimeout& pto) {
-        info(mIo->log()) << "pruning peer " << pto.second;
-        peerTimedOut(*mObserver, pto.second);
-      });
+      for_each(begin(mPeerTimeouts),
+               endExpired,
+               [this](const PeerTimeout& pto)
+               {
+                 info(mIo->log()) << "pruning peer " << pto.second;
+                 peerTimedOut(*mObserver, pto.second);
+               });
       mPeerTimeouts.erase(begin(mPeerTimeouts), endExpired);
       scheduleNextPruning();
     }
@@ -171,12 +176,14 @@ private:
                           << mPeerTimeouts.front().second;
 
         mPruneTimer.expires_at(t);
-        mPruneTimer.async_wait([this](const TimerError e) {
-          if (!e)
+        mPruneTimer.async_wait(
+          [this](const TimerError e)
           {
-            pruneExpiredPeers();
-          }
-        });
+            if (!e)
+            {
+              pruneExpiredPeers();
+            }
+          });
       }
     }
 
@@ -190,8 +197,10 @@ private:
 
     typename PeerTimeouts::iterator findPeer(const NodeId& peerId)
     {
-      return std::find_if(begin(mPeerTimeouts), end(mPeerTimeouts),
-        [&peerId](const PeerTimeout& pto) { return pto.second == peerId; });
+      return std::find_if(begin(mPeerTimeouts),
+                          end(mPeerTimeouts),
+                          [&peerId](const PeerTimeout& pto)
+                          { return pto.second == peerId; });
     }
 
     util::Injected<Messenger> mMessenger;
@@ -213,24 +222,23 @@ PeerGateway<Messenger, PeerObserver, IoContext> makePeerGateway(
   return {std::move(messenger), std::move(observer), std::move(io)};
 }
 
-// IpV4 gateway types
 template <typename StateQuery, typename IoContext>
-using IpV4Messenger = UdpMessenger<
-  IpV4Interface<typename util::Injected<IoContext>::type&, v1::kMaxMessageSize>,
+using Messenger = UdpMessenger<
+  IpInterface<typename util::Injected<IoContext>::type&, v1::kMaxMessageSize>,
   StateQuery,
   IoContext>;
 
 template <typename PeerObserver, typename StateQuery, typename IoContext>
-using IpV4Gateway =
-  PeerGateway<IpV4Messenger<StateQuery, typename util::Injected<IoContext>::type&>,
-    PeerObserver,
-    IoContext>;
+using Gateway =
+  PeerGateway<Messenger<StateQuery, typename util::Injected<IoContext>::type&>,
+              PeerObserver,
+              IoContext>;
 
-// Factory function to bind a PeerGateway to an IpV4Interface with the given address.
+// Factory function to bind a PeerGateway to an IpInterface with the given address.
 template <typename PeerObserver, typename NodeState, typename IoContext>
-IpV4Gateway<PeerObserver, NodeState, IoContext> makeIpV4Gateway(
+Gateway<PeerObserver, NodeState, IoContext> makeGateway(
   util::Injected<IoContext> io,
-  const asio::ip::address_v4& addr,
+  const IpAddress& addr,
   util::Injected<PeerObserver> observer,
   NodeState state)
 {
@@ -240,7 +248,7 @@ IpV4Gateway<PeerObserver, NodeState, IoContext> makeIpV4Gateway(
   const uint8_t ttl = 5;
   const uint8_t ttlRatio = 20;
 
-  auto iface = makeIpV4Interface<v1::kMaxMessageSize>(injectRef(*io), addr);
+  auto iface = makeIpInterface<v1::kMaxMessageSize>(injectRef(*io), addr);
 
   auto messenger = makeUdpMessenger(
     injectVal(std::move(iface)), std::move(state), injectRef(*io), ttl, ttlRatio);

@@ -19,17 +19,15 @@
 
 #pragma once
 
-#include <ableton/discovery/IpV4Interface.hpp>
+#include <ableton/discovery/AsioTypes.hpp>
+#include <ableton/platforms/esp32/Hooks.hpp>
+#include <ableton/discovery/IpInterface.hpp>
 #include <ableton/discovery/MessageTypes.hpp>
 #include <ableton/discovery/v1/Messages.hpp>
-#include <ableton/platforms/asio/AsioWrapper.hpp>
 #include <ableton/util/Injected.hpp>
 #include <ableton/util/SafeAsyncHandler.hpp>
 #include <algorithm>
 #include <memory>
-
-extern "C" void wifi_link_rx_note(unsigned kind, unsigned srcip, unsigned srcport);
-extern "C" void wifi_link_rx_fail(const char* what);
 
 namespace ableton
 {
@@ -40,41 +38,46 @@ namespace discovery
 // interface through which the sending failed.
 struct UdpSendException : std::runtime_error
 {
-  UdpSendException(const std::runtime_error& e, asio::ip::address ifAddr)
+  UdpSendException(const std::runtime_error& e, IpAddress ifAddr)
     : std::runtime_error(e.what())
     , interfaceAddr(std::move(ifAddr))
   {
   }
 
-  asio::ip::address interfaceAddr;
+  IpAddress interfaceAddr;
 };
+
+template <typename Interface>
+UdpEndpoint ipV6Endpoint(Interface& iface, const UdpEndpoint& endpoint)
+{
+  auto v6Address = endpoint.address().to_v6();
+  v6Address.scope_id(iface.endpoint().address().to_v6().scope_id());
+  return {v6Address, endpoint.port()};
+}
 
 // Throws UdpSendException
 template <typename Interface, typename NodeId, typename Payload>
 void sendUdpMessage(Interface& iface,
-  NodeId from,
-  const uint8_t ttl,
-  const v1::MessageType messageType,
-  const Payload& payload,
-  const asio::ip::udp::endpoint& to)
+                    NodeId from,
+                    const uint8_t ttl,
+                    const v1::MessageType messageType,
+                    const Payload& payload,
+                    const UdpEndpoint& to)
 {
   using namespace std;
   v1::MessageBuffer buffer;
   const auto messageBegin = begin(buffer);
-  const auto messageEnd =
-    v1::detail::encodeMessage(std::move(from), ttl, messageType, payload, messageBegin);
-  const auto numBytes = static_cast<size_t>(distance(messageBegin, messageEnd));
-  // try
-  // {
-  //   iface.send(buffer.data(), numBytes, to);
-  // }
-  // catch (const std::runtime_error& err)
-  // {
-  //   throw UdpSendException{err, iface.endpoint().address()};
-  // }
-  try {
-   iface.send(buffer.data(), numBytes, to); 
-  } catch (...) {}
+  try
+  {
+    const auto messageEnd =
+      v1::detail::encodeMessage(std::move(from), ttl, messageType, payload, messageBegin);
+    const auto numBytes = static_cast<size_t>(distance(messageBegin, messageEnd));
+    iface.send(buffer.data(), numBytes, to);
+  }
+  catch (const std::runtime_error& err)
+  {
+    throw UdpSendException{err, iface.endpoint().address()};
+  }
 }
 
 // UdpMessenger uses a "shared_ptr pImpl" pattern to make it movable
@@ -91,10 +94,10 @@ public:
   using TimePoint = typename Timer::TimePoint;
 
   UdpMessenger(util::Injected<Interface> iface,
-    NodeState state,
-    util::Injected<IoContext> io,
-    const uint8_t ttl,
-    const uint8_t ttlRatio)
+               NodeState state,
+               util::Injected<IoContext> io,
+               const uint8_t ttl,
+               const uint8_t ttlRatio)
     : mpImpl(std::make_shared<Impl>(
         std::move(iface), std::move(state), std::move(io), ttl, ttlRatio))
   {
@@ -128,18 +131,12 @@ public:
     }
   }
 
-  void updateState(NodeState state)
-  {
-    mpImpl->updateState(std::move(state));
-  }
+  void updateState(NodeState state) { mpImpl->updateState(std::move(state)); }
 
   // Broadcast the current state of the system to all peers. May throw
   // std::runtime_error if assembling a broadcast message fails or if
   // there is an error at the transport layer. Throws on failure.
-  void broadcastState()
-  {
-    mpImpl->broadcastState();
-  }
+  void broadcastState() { mpImpl->broadcastState(); }
 
   // Asynchronous receive function for incoming messages from peers. Will
   // return immediately and the handler will be invoked when a message
@@ -155,10 +152,10 @@ private:
   struct Impl : std::enable_shared_from_this<Impl>
   {
     Impl(util::Injected<Interface> iface,
-      NodeState state,
-      util::Injected<IoContext> io,
-      const uint8_t ttl,
-      const uint8_t ttlRatio)
+         NodeState state,
+         util::Injected<IoContext> io,
+         const uint8_t ttl,
+         const uint8_t ttlRatio)
       : mIo(std::move(io))
       , mInterface(std::move(iface))
       , mState(std::move(state))
@@ -174,22 +171,36 @@ private:
     template <typename Handler>
     void setReceiveHandler(Handler handler)
     {
-      mPeerStateHandler = [handler](
-                            PeerState<NodeState> state) { handler(std::move(state)); };
+      mPeerStateHandler = [handler](PeerState<NodeState> state)
+      { handler(std::move(state)); };
 
       mByeByeHandler = [handler](ByeBye<NodeId> byeBye) { handler(std::move(byeBye)); };
     }
 
     void sendByeBye()
     {
-      sendUdpMessage(
-        *mInterface, mState.ident(), 0, v1::kByeBye, makePayload(), multicastEndpoint());
+      if (mInterface->endpoint().address().is_v4())
+      {
+        sendUdpMessage(*mInterface,
+                       mState.ident(),
+                       0,
+                       v1::kByeBye,
+                       makePayload(),
+                       multicastEndpointV4());
+      }
+      if (mInterface->endpoint().address().is_v6())
+      {
+        sendUdpMessage(
+          *mInterface,
+          mState.ident(),
+          0,
+          v1::kByeBye,
+          makePayload(),
+          multicastEndpointV6(mInterface->endpoint().address().to_v6().scope_id()));
+      }
     }
 
-    void updateState(NodeState state)
-    {
-      mState = std::move(state);
-    }
+    void updateState(NodeState state) { mState = std::move(state); }
 
     void broadcastState()
     {
@@ -208,32 +219,50 @@ private:
       // scheduled to try again. We want to keep trying at our
       // interval as long as this instance is alive.
       mTimer.expires_from_now(delay > milliseconds{0} ? delay : nominalBroadcastPeriod);
-      mTimer.async_wait([this](const TimerError e) {
-        if (!e)
+      mTimer.async_wait(
+        [this](const TimerError e)
         {
-          broadcastState();
-        }
-      });
+          if (!e)
+          {
+            broadcastState();
+          }
+        });
 
       // If we're not delaying, broadcast now
       if (delay < milliseconds{1})
       {
         debug(mIo->log()) << "Broadcasting state";
-        sendPeerState(v1::kAlive, multicastEndpoint());
+        if (mInterface->endpoint().address().is_v4())
+        {
+          sendPeerState(v1::kAlive, multicastEndpointV4());
+        }
+        if (mInterface->endpoint().address().is_v6())
+        {
+          sendPeerState(
+            v1::kAlive,
+            multicastEndpointV6(mInterface->endpoint().address().to_v6().scope_id()));
+        }
       }
     }
 
-    void sendPeerState(
-      const v1::MessageType messageType, const asio::ip::udp::endpoint& to)
+    void sendPeerState(const v1::MessageType messageType, const UdpEndpoint& to)
     {
-      sendUdpMessage(
-        *mInterface, mState.ident(), mTtl, messageType, toPayload(mState), to);
-      mLastBroadcastTime = mTimer.now();
+      try
+      {
+        sendUdpMessage(
+          *mInterface, mState.ident(), mTtl, messageType, toPayload(mState), to);
+        mLastBroadcastTime = mTimer.now();
+      }
+      catch (const UdpSendException& err)
+      {
+        debug(mIo->log()) << "Failed to send peer state message: " << err.what();
+      }
     }
 
-    void sendResponse(const asio::ip::udp::endpoint& to)
+    void sendResponse(const UdpEndpoint& to)
     {
-      sendPeerState(v1::kResponse, to);
+      const auto endpoint = to.address().is_v4() ? to : ipV6Endpoint(*mInterface, to);
+      sendPeerState(v1::kResponse, endpoint);
     }
 
     template <typename Tag>
@@ -244,55 +273,71 @@ private:
 
     template <typename Tag, typename It>
     void operator()(Tag tag,
-      const asio::ip::udp::endpoint& from,
-      const It messageBegin,
-      const It messageEnd)
+                    const UdpEndpoint& from,
+                    const It messageBegin,
+                    const It messageEnd)
     {
       auto result = v1::parseMessageHeader<NodeId>(messageBegin, messageEnd);
 
-      const unsigned srcip = from.address().is_v4() ? from.address().to_v4().to_uint() : 0u;
-      const unsigned srcport = from.port();
-
       const auto& header = result.first;
+      const unsigned srcip = LINK_ESP_V4(from.address());
+      const unsigned srcport = from.port();
+      (void)srcip;
+      (void)srcport;
       // Ignore messages from self and other groups
       if (header.ident != mState.ident() && header.groupId == 0)
       {
+        debug(mIo->log()) << "Received message type "
+                          << static_cast<int>(header.messageType) << " from peer "
+                          << header.ident;
+
         switch (header.messageType)
         {
         case v1::kAlive:
-          wifi_link_rx_note(1, srcip, srcport);
+          LINK_ESP_DIAG_CALL(wifi_link_rx_note(1, srcip, srcport));
           sendResponse(from);
-          receivePeerState(std::move(result.first), result.second, messageEnd);
+          receivePeerState(std::move(result.first), result.second, messageEnd, from);
           break;
         case v1::kResponse:
-          wifi_link_rx_note(2, srcip, srcport);
-          receivePeerState(std::move(result.first), result.second, messageEnd);
+          LINK_ESP_DIAG_CALL(wifi_link_rx_note(2, srcip, srcport));
+          receivePeerState(std::move(result.first), result.second, messageEnd, from);
           break;
         case v1::kByeBye:
-          wifi_link_rx_note(3, srcip, srcport);
+          LINK_ESP_DIAG_CALL(wifi_link_rx_note(3, srcip, srcport));
           receiveByeBye(std::move(result.first.ident));
           break;
         default:
-          wifi_link_rx_note(4, srcip, srcport);
+          LINK_ESP_DIAG_CALL(wifi_link_rx_note(4, srcip, srcport));
           info(mIo->log()) << "Unknown message received of type: " << header.messageType;
         }
       }
       else
       {
-        wifi_link_rx_note(header.ident == mState.ident() ? 5 : 6, srcip, srcport);
+        LINK_ESP_DIAG_CALL(
+          wifi_link_rx_note(header.ident == mState.ident() ? 5 : 6, srcip, srcport));
       }
       listen(tag);
     }
 
     template <typename It>
-    void receivePeerState(
-      v1::MessageHeader<NodeId> header, It payloadBegin, It payloadEnd)
+    void receivePeerState(v1::MessageHeader<NodeId> header,
+                          It payloadBegin,
+                          It payloadEnd,
+                          const UdpEndpoint& from)
     {
       try
       {
         auto state = NodeState::fromPayload(
           std::move(header.ident), std::move(payloadBegin), std::move(payloadEnd));
-        wifi_link_rx_note(7, 0, 0);
+
+        if (!isPeerStateFromSource(state, from))
+        {
+          info(mIo->log()) << "Ignoring peer state from " << from
+                           << " advertising endpoints on another address";
+          LINK_ESP_DIAG_CALL(wifi_link_rx_fail("peer state endpoint is not the sender"));
+          return;
+        }
+        LINK_ESP_DIAG_CALL(wifi_link_rx_note(7, 0, 0));
 
         // Handlers must only be called once
         auto handler = std::move(mPeerStateHandler);
@@ -301,7 +346,7 @@ private:
       }
       catch (const std::runtime_error& err)
       {
-        wifi_link_rx_fail(err.what());
+        LINK_ESP_DIAG_CALL(wifi_link_rx_fail(err.what()));
         info(mIo->log()) << "Ignoring peer state message: " << err.what();
       }
     }

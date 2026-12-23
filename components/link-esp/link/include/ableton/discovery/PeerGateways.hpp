@@ -19,39 +19,34 @@
 
 #pragma once
 
+#include <ableton/discovery/AsioTypes.hpp>
 #include <ableton/discovery/InterfaceScanner.hpp>
-#include <ableton/platforms/asio/AsioWrapper.hpp>
-#include <esp_log.h>
-#include <cstdint>
-#include <exception>
+#include <ableton/platforms/esp32/Hooks.hpp>
 #include <map>
-
-// Globals (defined in the application, main/wifi_config.cpp): witness Link peer-gateway
-// creation so the app diag can see whether discovery gateways come up or fail.
-extern volatile std::uint32_t g_link_gw_init_attempts;
-extern volatile std::uint32_t g_link_gw_init_ok;
-extern volatile std::uint32_t g_link_gw_init_fail;
 
 namespace ableton
 {
 namespace discovery
 {
 
-// GatewayFactory must have an operator()(NodeState, IoRef, asio::ip::address)
+// GatewayFactory must have an operator()(NodeState, IoRef, IpAddress)
 // that constructs a new PeerGateway on a given interface address.
 template <typename NodeState, typename GatewayFactory, typename IoContext>
 class PeerGateways
 {
 public:
   using IoType = typename util::Injected<IoContext>::type;
-  using Gateway = typename std::result_of<GatewayFactory(
-    NodeState, util::Injected<IoType&>, asio::ip::address)>::type;
-  using GatewayMap = std::map<asio::ip::address, Gateway>;
+  using FactoryType = typename util::Injected<GatewayFactory>::type;
+  using Gateway = std::invoke_result_t<FactoryType,
+                                       NodeState,
+                                       util::Injected<IoType&>,
+                                       const discovery::IpAddress&>;
+  using GatewayMap = std::map<IpAddress, Gateway>;
 
   PeerGateways(const std::chrono::seconds rescanPeriod,
-    NodeState state,
-    GatewayFactory factory,
-    util::Injected<IoContext> io)
+               NodeState state,
+               util::Injected<GatewayFactory> factory,
+               util::Injected<IoContext> io)
     : mIo(std::move(io))
   {
     mpScannerCallback =
@@ -75,6 +70,7 @@ public:
   void enable(const bool bEnable)
   {
     mpScannerCallback->mGateways.clear();
+    mpScannerCallback->mFactory->gatewaysChanged();
     mpScanner->enable(bEnable);
   }
 
@@ -95,10 +91,11 @@ public:
 
   // If a gateway has become non-responsive or is throwing exceptions,
   // this method can be invoked to either fix it or discard it.
-  void repairGateway(const asio::ip::address& gatewayAddr)
+  void repairGateway(const IpAddress& gatewayAddr)
   {
     if (mpScannerCallback->mGateways.erase(gatewayAddr))
     {
+      mpScannerCallback->mFactory->gatewaysChanged();
       // If we erased a gateway, rescan again immediately so that
       // we will re-initialize it if it's still present
       mpScanner->scan();
@@ -108,7 +105,7 @@ public:
 private:
   struct Callback
   {
-    Callback(NodeState state, GatewayFactory factory, IoType& io)
+    Callback(NodeState state, util::Injected<GatewayFactory> factory, IoType& io)
       : mState(std::move(state))
       , mFactory(std::move(factory))
       , mIo(io)
@@ -120,20 +117,28 @@ private:
     {
       using namespace std;
       // Get the set of current addresses.
-      vector<asio::ip::address> curAddrs;
+      vector<IpAddress> curAddrs;
       curAddrs.reserve(mGateways.size());
-      transform(std::begin(mGateways), std::end(mGateways), back_inserter(curAddrs),
-        [](const typename GatewayMap::value_type& vt) { return vt.first; });
+      transform(std::begin(mGateways),
+                std::end(mGateways),
+                back_inserter(curAddrs),
+                [](const typename GatewayMap::value_type& vt) { return vt.first; });
 
       // Now use set_difference to determine the set of addresses that
       // are new and the set of cur addresses that are no longer there
-      vector<asio::ip::address> newAddrs;
-      set_difference(std::begin(range), std::end(range), std::begin(curAddrs),
-        std::end(curAddrs), back_inserter(newAddrs));
+      vector<IpAddress> newAddrs;
+      set_difference(std::begin(range),
+                     std::end(range),
+                     std::begin(curAddrs),
+                     std::end(curAddrs),
+                     back_inserter(newAddrs));
 
-      vector<asio::ip::address> staleAddrs;
-      set_difference(std::begin(curAddrs), std::end(curAddrs), std::begin(range),
-        std::end(range), back_inserter(staleAddrs));
+      vector<IpAddress> staleAddrs;
+      set_difference(std::begin(curAddrs),
+                     std::end(curAddrs),
+                     std::begin(range),
+                     std::end(range),
+                     back_inserter(staleAddrs));
 
       // Remove the stale addresses
       for (const auto& addr : staleAddrs)
@@ -146,29 +151,31 @@ private:
       {
         try
         {
-          // Only handle v4 for now
-          if (addr.is_v4())
-          {
-            info(mIo.log()) << "initializing peer gateway on interface " << addr;
-            ::g_link_gw_init_attempts = ::g_link_gw_init_attempts + 1;
-            mGateways.emplace(addr, mFactory(mState, util::injectRef(mIo), addr.to_v4()));
-            ::g_link_gw_init_ok = ::g_link_gw_init_ok + 1;
-          }
+          info(mIo.log()) << "initializing peer gateway on interface " << addr;
+          LINK_ESP_DIAG_CALL(::g_link_gw_init_attempts = ::g_link_gw_init_attempts + 1);
+          mGateways.emplace(addr, (*mFactory)(mState, util::injectRef(mIo), addr));
+          LINK_ESP_DIAG_CALL(::g_link_gw_init_ok = ::g_link_gw_init_ok + 1);
         }
         catch (const std::exception& e)
         {
-          // Was: caught only runtime_error and logged to the (null) Link log, hiding the
-          // real reason the gateway never came up. Surface it and count failures so the
-          // app diag can see why discovery never broadcasts.
-          ::g_link_gw_init_fail = ::g_link_gw_init_fail + 1;
-          ESP_LOGE("LINK_GW", "gateway init failed on %s: %s",
-                   addr.to_string().c_str(), e.what());
+          // Upstream catches runtime_error only and logs to the (null) Link log, which
+          // hides why a gateway never came up; any exception escaping here would also
+          // unwind the Link task.
+          LINK_ESP_DIAG_CALL(::g_link_gw_init_fail = ::g_link_gw_init_fail + 1);
+          link_esp_log_gateway_failure(addr.to_string().c_str(), e.what());
+          warning(mIo.log()) << "failed to init gateway on interface " << addr
+                             << " reason: " << e.what();
         }
+      }
+
+      if (!staleAddrs.empty() || !newAddrs.empty())
+      {
+        mFactory->gatewaysChanged();
       }
     }
 
     NodeState mState;
-    GatewayFactory mFactory;
+    util::Injected<GatewayFactory> mFactory;
     IoType& mIo;
     GatewayMap mGateways;
   };
@@ -184,13 +191,12 @@ template <typename NodeState, typename GatewayFactory, typename IoContext>
 std::unique_ptr<PeerGateways<NodeState, GatewayFactory, IoContext>> makePeerGateways(
   const std::chrono::seconds rescanPeriod,
   NodeState state,
-  GatewayFactory factory,
+  util::Injected<GatewayFactory> factory,
   util::Injected<IoContext> io)
 {
-  using namespace std;
   using Gateways = PeerGateways<NodeState, GatewayFactory, IoContext>;
-  return unique_ptr<Gateways>{
-    new Gateways{rescanPeriod, std::move(state), std::move(factory), std::move(io)}};
+  return std::make_unique<Gateways>(
+    rescanPeriod, std::move(state), std::move(factory), std::move(io));
 }
 
 } // namespace discovery

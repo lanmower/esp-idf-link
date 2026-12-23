@@ -28,6 +28,14 @@
 #include "link_peer_endpoint_guard.h"
 #include "main.h"
 #include "ticker_join.h"
+#include "sdkconfig.h"
+
+// The SoftAP relay depends on Link calling wifi_link_multicast_forward() on every send,
+// and the status/diag output on the wifi_link_* tallies. Both are Kconfig opt-ins of the
+// link-esp component; without them discovery across the SoftAP silently stops.
+#if !defined(CONFIG_LINK_ESP_SEND_HOOK) || !defined(CONFIG_LINK_ESP_DIAG_HOOKS)
+#error "ticker needs CONFIG_LINK_ESP_SEND_HOOK=y and CONFIG_LINK_ESP_DIAG_HOOKS=y (sdkconfig.defaults)"
+#endif
 
 static const ip4_addr_t LINK_DISCOVERY_MULTICAST_GROUP = {
     .addr = PP_HTONL(LWIP_MAKEU32(LINK_MCAST_OCTET_A, LINK_MCAST_OCTET_B,
@@ -459,7 +467,6 @@ void wifi_join_link_multicast() {
 volatile uint32_t g_link_send_hook_calls = 0;
 volatile uint32_t g_link_send_last_dstip = 0;
 volatile uint32_t g_link_send_last_dport = 0;
-volatile uint32_t g_link_pump_calls = 0;
 volatile uint32_t g_link_scan_calls = 0;
 volatile uint32_t g_link_scan_last_ip = 0;
 volatile uint32_t g_link_scan_last_count = 0;

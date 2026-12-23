@@ -12,6 +12,10 @@ CONFIG_ESP32_DEFAULT_CPU_FREQ_240=y
 # CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0 is not set
 # CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1 is not set
 CONFIG_LINK_TASK_AFFINITY_CPU1=y
+# The ticker mesh bridges Link multicast across the SoftAP (wifi_link_multicast_forward)
+# and reads the per-packet Link tallies in its status/diag output.
+CONFIG_LINK_ESP_SEND_HOOK=y
+CONFIG_LINK_ESP_DIAG_HOOKS=y
 
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=32768
 CONFIG_HTTPD_MAX_URI_LEN=8192
