@@ -12,6 +12,7 @@ run exactly as on a device. Checks, in order:
   3. A disables Link: B drops to zero peers   (dispatcher stop, ByeBye)
   4. A re-enables Link: both see a peer again (dispatcher restart, rejoin)
   5. the MIDI clock keeps running on B: pulses per second match the tempo
+  6. B sent MIDI Start exactly once, with a pulse on a Link bar line
 
 Usage: qemu_link_witness.py <flash.bin> <efuse.bin> <workdir>
 """
@@ -27,7 +28,7 @@ QEMU = shutil.which("qemu-system-xtensa") or "qemu-system-xtensa"
 STATUS = re.compile(
     r"status peers=(\d+) bpm=([\d.]+) beat=(-?[\d.]+) pulses=(\d+) skipped=(\d+) "
     r"late_max_us=(\d+) late_mean_us=(\d+) link_stack_free=(\d+) heap_free=(\d+) "
-    r"interval_us=(\d+)")
+    r"interval_us=(\d+) start_pulse=(-?\d+)")
 
 
 class Node:
@@ -170,6 +171,11 @@ def main():
                   f"{mean:.1f} pulses/s at {bpm:.2f} BPM (expected {expected:.1f}), "
                   f"late_max_us={late_max} (emulated, not a device figure), "
                   f"link_stack_free={stack_free} B")
+            # Start once, on a bar line: pulse index a multiple of 24 * quantum (4).
+            starts = sorted({int(s.group(11)) for s in st})
+            check("B sent MIDI Start once, on a Link bar line",
+                  len(starts) == 1 and starts[0] >= 0 and starts[0] % 96 == 0,
+                  f"start_pulse={starts}")
         else:
             check("B keeps the 24 ppqn clock at the session tempo", False, "no status lines")
     finally:

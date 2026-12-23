@@ -46,6 +46,8 @@ const char* TAG = "link_min";
 constexpr double kQuantum = 4.0;
 constexpr int kPulsesPerBeat = 24;
 constexpr uint8_t kMidiClock = 0xF8;
+constexpr uint8_t kMidiStart = 0xFA;
+constexpr std::int64_t kPulsesPerBar = static_cast<std::int64_t>(kPulsesPerBeat * kQuantum);
 
 ableton::Link* g_link = nullptr;
 esp_timer_handle_t g_clock_timer = nullptr;
@@ -57,6 +59,8 @@ std::atomic<std::uint32_t> g_pulses{0};
 std::atomic<std::uint32_t> g_skipped{0};
 std::atomic<std::int32_t> g_late_max_us{0};
 std::atomic<std::int64_t> g_late_sum_us{0};
+// Pulse index (beatAtTime * 24) that MIDI Start went out with; -1 until it has.
+std::atomic<std::int64_t> g_start_pulse{-1};
 
 void midi_out(const uint8_t* bytes, size_t len)
 {
@@ -98,7 +102,20 @@ void clock_cb(void*)
   const std::int64_t now = g_link->clock().micros().count();
   const std::int32_t late =
     static_cast<std::int32_t>(std::max<std::int64_t>(0, now - g_next_deadline_us));
-  midi_out(&kMidiClock, 1);
+  // A clock follower (sequencer, arpeggiator) counts from Start: the clock that follows
+  // Start is its first pulse. Start goes out once, with the first pulse on a Link bar
+  // line (phase 0 of kQuantum), so the follower's bar 1 is the session's bar line.
+  // Before that only F8 goes out, which followers use for tempo alone.
+  if (g_start_pulse.load(std::memory_order_relaxed) < 0 && g_next_pulse % kPulsesPerBar == 0)
+  {
+    const uint8_t start_then_clock[2] = {kMidiStart, kMidiClock};
+    midi_out(start_then_clock, sizeof start_then_clock);
+    g_start_pulse.store(g_next_pulse, std::memory_order_relaxed);
+  }
+  else
+  {
+    midi_out(&kMidiClock, 1);
+  }
   g_pulses.fetch_add(1);
   g_late_sum_us.fetch_add(late);
   std::int32_t prev = g_late_max_us.load();
@@ -254,12 +271,14 @@ void status_task(void*)
     ESP_LOGI(TAG,
              "status peers=%u bpm=%.2f beat=%.3f pulses=%" PRIu32 " skipped=%" PRIu32
              " late_max_us=%" PRId32 " late_mean_us=%" PRId64
-             " link_stack_free=%u heap_free=%u interval_us=%" PRId64,
+             " link_stack_free=%u heap_free=%u interval_us=%" PRId64
+             " start_pulse=%" PRId64,
              static_cast<unsigned>(g_link->numPeers()), state.tempo(),
              state.beatAtTime(t, kQuantum), pulses, g_skipped.exchange(0),
              g_late_max_us.exchange(0), pulses ? late_sum / pulses : 0,
              link_task ? static_cast<unsigned>(uxTaskGetStackHighWaterMark(link_task)) : 0u,
-             static_cast<unsigned>(esp_get_free_heap_size()), interval_us);
+             static_cast<unsigned>(esp_get_free_heap_size()), interval_us,
+             g_start_pulse.load(std::memory_order_relaxed));
   }
 }
 
