@@ -20,12 +20,12 @@ tools/qemu-link-mesh-witness.sh), and the checks are: all three see two peers; e
 beat phase matches the desktop peer's at the same moment; a tempo committed on the desktop
 reaches both ESP32s; a tempo committed on an ESP32 reaches the desktop.
 
-With --fm1 <fm1_link_peer> as well, fm1-base's C port of Link (the code an M-VAVE SMK-37 /
-FM-1 runs; tools/fm1_link_peer.c) joins as a fourth peer: all four see three, its phase
-matches the desktop peer's, it follows both tempo commits, and a tempo it commits reaches
-the desktop peer and both ESP32s.
+With --link-c <link_c_peer> and --fm1 <fm1_link_peer> as well, this repository's portable C
+library (components/link-c, tools/link_c_peer.c) and fm1-base's C port of Link (the code an
+M-VAVE SMK-37 / FM-1 runs; tools/fm1_link_peer.c) join too: every peer sees all the others,
+each one's phase matches the desktop peer's, and a tempo committed by any of them reaches all.
 
-Usage: qemu_link_witness.py [--mesh <link_host_peer> [--fm1 <fm1_link_peer>]]
+Usage: qemu_link_witness.py [--mesh <link_host_peer> [--link-c <bin>] [--fm1 <bin>]]
                             <flash.bin> <efuse.bin> <workdir>
 """
 import os
@@ -169,11 +169,12 @@ def wait_host_bpm(peer, bpm, timeout=20):
     return got
 
 
-def mesh_checks(nodes, host, check, fm1=None):
-    """Two ESP32s, a desktop official-Link peer and, with fm1, fm1-base's C port of Link
-    (SMK-37 / FM-1) on one bridge: every peer agrees with every other."""
-    others = 2 if fm1 is None else 3
-    hosts = [host] if fm1 is None else [host, fm1]
+def mesh_checks(nodes, host, check, extras=()):
+    """Two ESP32s, a desktop official-Link peer and the extra host peers (name, HostPeer):
+    fm1-base's C port (SMK-37 / FM-1) and link-c, on one bridge: every peer agrees with every
+    other."""
+    others = 2 + len(extras)
+    hosts = [host] + [p for _, p in extras]
     t_start = time.monotonic()
     joined = [n.wait_for(rf"status peers={others} ", timeout=120) for n in nodes]
     host_peers = []
@@ -225,59 +226,62 @@ def mesh_checks(nodes, host, check, fm1=None):
               f"({median * ms_per_beat:.1f} ms), max {worst:.4f} beat "
               f"({worst * ms_per_beat:.1f} ms) at {bpm:.2f} BPM")
 
-    if fm1 is not None:
-        # fm1-base reports the session timeline's beat; its phase modulo the quantum is what
-        # official Link's beatAtTime(t, quantum) gives, so the same comparison applies.
+    for name, peer in extras:
+        # These peers report the session timeline's beat; its phase modulo the quantum is
+        # what official Link's beatAtTime(t, quantum) gives, so the same comparison applies.
         errors = []
         for _ in range(15):
             t0, h0, _, bpm = host.beat()
-            tf, f, _, _ = fm1.beat()
+            tf, f, _, _ = peer.beat()
             t1, h1, _, _ = host.beat()
             frac = 0.0 if t1 == t0 else min(1.0, max(0.0, (tf - t0) / (t1 - t0)))
             errors.append(phase_error(f, h0 + (h1 - h0) * frac))
             time.sleep(0.2)
         abs_err = sorted(abs(e) for e in errors)
         ms_per_beat = 60000.0 / bpm
-        check("fm1-base (SMK-37) phase matches the desktop peer",
+        check(f"{name} phase matches the desktop peer",
               abs_err[len(abs_err) // 2] <= 0.02 and abs_err[-1] <= 0.05,
               f"{len(errors)} samples, |error| median {abs_err[len(abs_err) // 2]:.4f} beat "
               f"({abs_err[len(abs_err) // 2] * ms_per_beat:.1f} ms), max {abs_err[-1]:.4f} beat "
               f"({abs_err[-1] * ms_per_beat:.1f} ms) at {bpm:.2f} BPM")
 
+    def extras_follow(bpm):
+        got = [(name, wait_host_bpm(peer, bpm)) for name, peer in extras]
+        return all(abs(b - bpm) < 0.01 for _, b in got), ", ".join(f"{n} {b:.3f}" for n, b in got)
+
     marks = [n.mark() for n in nodes]
     host.ask("t 140")
     got = [n.wait_for(r"tempo changed: 140\.00", since=k, timeout=20) for n, k in zip(nodes, marks)]
-    if fm1 is None:
-        check("desktop peer commits 140 BPM: both ESP32s follow", all(got))
-    else:
-        fbpm = wait_host_bpm(fm1, 140.0)
-        check("desktop peer commits 140 BPM: both ESP32s and fm1-base follow",
-              all(got) and abs(fbpm - 140.0) < 0.01, f"fm1-base bpm {fbpm:.3f}")
+    ok, detail = extras_follow(140.0)
+    check("desktop peer commits 140 BPM: both ESP32s" + ("".join(f", {n}" for n, _ in extras)) + " follow",
+          all(got) and ok, detail)
 
     nodes[0].send("t")
     bpm = wait_host_bpm(host, 153.0)
-    if fm1 is None:
-        check("ESP32 a commits +13 BPM: the desktop peer follows", abs(bpm - 153.0) < 0.01,
-              f"desktop bpm {bpm:.3f}")
-    else:
-        fbpm = wait_host_bpm(fm1, 153.0)
-        check("ESP32 a commits +13 BPM: the desktop peer and fm1-base follow",
-              abs(bpm - 153.0) < 0.01 and abs(fbpm - 153.0) < 0.01,
-              f"desktop bpm {bpm:.3f}, fm1-base bpm {fbpm:.3f}")
+    ok, detail = extras_follow(153.0)
+    check("ESP32 a commits +13 BPM: every other peer follows", abs(bpm - 153.0) < 0.01 and ok,
+          f"desktop {bpm:.3f}" + (f", {detail}" if detail else ""))
 
-        # fm1-base sends tempo as whole microseconds a beat: 97 BPM is 618557 us.
+    # Each extra commits a tempo of its own (sent as whole microseconds a beat); every other
+    # peer must follow.
+    for i, (name, peer) in enumerate(extras):
+        target = (97.0, 111.0, 89.0)[i % 3]
         marks = [n.mark() for n in nodes]
-        fm1.ask("t 97")
-        got = [n.wait_for(r"tempo changed: 97\.00", since=k, timeout=20) for n, k in zip(nodes, marks)]
-        bpm = wait_host_bpm(host, 97.0)
-        check("fm1-base (SMK-37) commits 97 BPM: the desktop peer and both ESP32s follow",
-              all(got) and abs(bpm - 97.0) < 0.01, f"desktop bpm {bpm:.3f}")
+        peer.ask(f"t {target:g}")
+        got = [n.wait_for(rf"tempo changed: {target:.2f}".replace(".", r"\."), since=k, timeout=20)
+               for n, k in zip(nodes, marks)]
+        bpm = wait_host_bpm(host, target)
+        rest = [(n2, wait_host_bpm(p2, target)) for n2, p2 in extras if p2 is not peer]
+        check(f"{name} commits {target:g} BPM: the desktop peer, both ESP32s and the rest follow",
+              all(got) and abs(bpm - target) < 0.01 and all(abs(b - target) < 0.01 for _, b in rest),
+              f"desktop bpm {bpm:.3f}" + "".join(f", {n2} {b:.3f}" for n2, b in rest))
 
 
 def main():
     args = sys.argv[1:]
     host_binary = None
     fm1_binary = None
+    lc_binary = None
     if "--mesh" in args:
         i = args.index("--mesh")
         host_binary = args[i + 1]
@@ -285,6 +289,10 @@ def main():
     if "--fm1" in args:
         i = args.index("--fm1")
         fm1_binary = args[i + 1]
+        del args[i:i + 2]
+    if "--link-c" in args:
+        i = args.index("--link-c")
+        lc_binary = args[i + 1]
         del args[i:i + 2]
     flash, efuse, workdir = args[0:3]
     os.makedirs(workdir, exist_ok=True)
@@ -305,9 +313,13 @@ def main():
     b = Node("b", 12, *images["b"], nics[1], workdir)
     nodes = (a, b)
     host = HostPeer([host_binary, str(QUANTUM)], workdir) if host_binary else None
-    # fm1-base's peer binds the bridge address (made by tools/qemu-link-mesh-witness.sh).
-    fm1 = (HostPeer([fm1_binary, "10.0.0.1", str(QUANTUM)], workdir, "fm1-peer.log")
-           if host_binary and fm1_binary else None)
+    # The C peers bind the bridge address (made by tools/qemu-link-mesh-witness.sh).
+    extras = []
+    if host_binary and lc_binary:
+        extras.append(("link-c", HostPeer([lc_binary, "10.0.0.1", str(QUANTUM)], workdir, "link-c-peer.log")))
+    if host_binary and fm1_binary:
+        extras.append(("fm1-base (SMK-37)",
+                       HostPeer([fm1_binary, "10.0.0.1", str(QUANTUM)], workdir, "fm1-peer.log")))
     results = []
 
     def check(label, ok, detail=""):
@@ -323,7 +335,7 @@ def main():
             n.send(f"node {n.node_id}\n")
 
         if host:
-            mesh_checks(nodes, host, check, fm1)
+            mesh_checks(nodes, host, check, extras)
             return finish(results, nodes, "QEMU LINK MESH WITNESS")
 
         t_start = time.monotonic()
@@ -380,8 +392,8 @@ def main():
             n.stop()
         if host:
             host.stop()
-        if fm1:
-            fm1.stop()
+        for _, peer in extras:
+            peer.stop()
 
     return finish(results, nodes, "QEMU LINK WITNESS")
 

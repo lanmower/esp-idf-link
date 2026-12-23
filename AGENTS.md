@@ -1,7 +1,7 @@
 # esp-idf-link — agent notes
 
 CLAUDE.md starts with @AGENTS.md; durable facts live here, not in code — don't extend CLAUDE.md.
-Compacted 2026-11-05; join-hold 2026-12-16; Link 5.0b4 2026-12-23 (budget, porting: link-esp README).
+Compacted 2026-11-05; join-hold 2026-12-16; Link 5.0b4 + link-c 2026-12-23 (link-esp, link-c READMEs).
 
 ## Mesh with ../aloopprime: paired invariants (change BOTH or the mesh splits)
 
@@ -42,7 +42,7 @@ Pi autoap teardown: hostapd stopped while associated; ESP sees deauth reason 3 t
 
 ## SoftAP multicast gap, and lwIP core context
 
-ESP32 SoftAP won't carry Link multicast host<->stations, hence link_multicast_relay_task: re-emits each datagram to the group, AP own IP and unicast to each station, preserving source IP. Relay singleton, g_ap_netif mutex-guarded (0bffe4c): link_relay_release() frees socket + raw pcb. LOCK_TCPIP_CORE()/UNLOCK_TCPIP_CORE() are EMPTY MACROS (2c8807a; CONFIG_LWIP_TCPIP_CORE_LOCKING unset, LWIP_TCPIP_CORE_LOCKING==0) — lwIP core work ran from foreign tasks with no exclusion; real serialization is esp_netif_tcpip_exec(esp_netif_callback_fn fn, void* ctx) (callback on tcpip thread, exec blocks); all IGMP joins + relay raw-pcb work (raw_new, raw_remove, raw_sendto_if_src) go through it. Never hold ap_netif_lock across it (supervisor snapshots g_ap_netif under lock, joins outside). AP->STA yield leaks fixed (dc9add9): relay not stopped (g_relay_stop set only in wifi_start_link_relay), g_relay_task non-volatile under spin, forward socket function-local static — now closed on yield under send-hook mutex; wifi_stop_link_relay() waits 250 x 20 ms = 5 s (RELAY_STOP_MAX_POLLS, wifi_config.cpp:984; the "100 x 20 ms" note was stale); wifi_join_link_multicast() returns unless STA has an IP; supervisor re-asserts within 2 s of sta_up.
+ESP32 SoftAP won't carry Link multicast host<->stations, hence link_multicast_relay_task: re-emits each datagram to the group, AP own IP and unicast to each station, preserving source IP. Relay singleton, g_ap_netif mutex-guarded (0bffe4c): link_relay_release() frees socket + raw pcb. LOCK_TCPIP_CORE()/UNLOCK_TCPIP_CORE() are EMPTY MACROS (2c8807a; CONFIG_LWIP_TCPIP_CORE_LOCKING unset, LWIP_TCPIP_CORE_LOCKING==0) — lwIP core work ran from foreign tasks with no exclusion; real serialization is esp_netif_tcpip_exec(esp_netif_callback_fn fn, void* ctx) (callback on tcpip thread, exec blocks); all IGMP joins + relay raw-pcb work (raw_new, raw_remove, raw_sendto_if_src) go through it. Never hold ap_netif_lock across it (supervisor snapshots g_ap_netif under lock, joins outside). AP->STA yield leaks fixed (dc9add9): relay not stopped (g_relay_stop set only in wifi_start_link_relay), g_relay_task non-volatile under spin, forward socket function-local static — now closed on yield under send-hook mutex; wifi_stop_link_relay() waits 250 x 20 ms = 5 s (RELAY_STOP_MAX_POLLS); wifi_join_link_multicast() returns unless STA has an IP; supervisor re-asserts within 2 s of sta_up.
 
 ## Clock is hardware-scheduled, never tick-emitted
 
@@ -207,7 +207,7 @@ Verified against current main/; facts formerly carried as code comments.
 
 - Link task stack: 5.0b4 overflowed 6144 B (the 3.x size) under run() in QEMU; default 8192 (Kconfig LINK_ESP_TASK_STACK). toPayload(PeerState) was a 3200 B frame (operator+ Payload copies); now a view, wire bytes pinned by tools/link-payload-wire-witness.sh. Ticker reads it as link_stack_free on 20813 (diag hooks log from the Link task).
 - 5.0b4 isPeerStateFromSource drops a peer state whose mep4/aep4 address != datagram source (diag rx_fail "peer state endpoint is not the sender"). The relay preserves source IP; a Pi state with source != mep4 would now be dropped where 3.x kept it (cfddf6d/4481a5a). Unverified on the mesh.
-- Local toolchain: dockerd in the container; docker run --network host, proxy env, SSL_CERT_FILE/REQUESTS_CA_BUNDLE=/ca.crt and /root/.ccr/ca-bundle.crt mounted (else no component registry), image = Dockerfile digest; ticker build ~90-115 s.
+- Local toolchain: dockerd; docker run --network host, proxy env, /root/.ccr/ca-bundle.crt as SSL_CERT_FILE/REQUESTS_CA_BUNDLE (else no component registry); ticker build ~90-115 s.
 - QEMU: no strap_mode global (boots to download mode); QEMU UART has no RX-timeout IRQ (uart_set_rx_full_threshold(UART_NUM_0, 1)).
-- SMK-37 = JieLi AC791N; fm1-base link/link.c is the 4th mesh-witness peer (pinned commit; README). Outside public repos: add_repo needs owner approval in auto mode, gives a read-only clone at /home/user/<owner>/<repo>.
+- SMK-37 = JieLi AC791N. Owner 2026-12-23: library only (components/link-c), no fm1-base edits; from vendored 5.0b4, never fm1-base's GPL-3.0-only link.c (4th mesh peer, pinned). Traps: variable 64-bit shift -> __ashldi3; a total ping-retry budget (Link's) fails joins at 20% loss. add_repo: owner approval, read-only /home/user/<owner>/<repo>.
 

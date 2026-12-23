@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Two emulated ESP32s, a desktop build of official Link (tools/link_host_peer.cpp) and fm1-base's
-# C port of Link (the code an M-VAVE SMK-37 / FM-1 runs, driven by tools/fm1_link_peer.c) on one
-# virtual Ethernet bridge: every peer must agree on peers, tempo and beat phase.
+# Two emulated ESP32s, a desktop build of official Link (tools/link_host_peer.cpp), this
+# repository's portable C library (components/link-c, tools/link_c_peer.c) and fm1-base's C port
+# of Link (the code an M-VAVE SMK-37 / FM-1 runs, tools/fm1_link_peer.c) on one virtual Ethernet
+# bridge: every peer must agree on peers, tempo and beat phase.
 # (tools/qemu_link_witness.py --mesh). Runs on a Linux host as root, with iproute2 and docker:
 # the bridge and taps live in the host's network namespace, the build and the emulators run in
 # the pinned ESP-IDF image with --network host.
@@ -27,7 +28,7 @@ trap cleanup EXIT
 cleanup
 
 # fm1-base's link/link.c (GPL-3.0-only) at a pinned commit, fetched for the run, never vendored.
-# FM1_BASE_COMMIT=none leaves it out (the mesh then has three peers).
+# FM1_BASE_COMMIT=none leaves it out (the mesh then has four peers).
 fm1_commit="${FM1_BASE_COMMIT:-866a9008dd8782e75dfed58e2577154357c6cc44}"
 fm1_env=()
 if [ "$fm1_commit" != none ]; then

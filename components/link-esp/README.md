@@ -71,19 +71,20 @@ Measured on ESP32 with IDF 6.2, Link 5.0b4:
 | Ticker firmware image | 1,141,705 B (1,313,133 B on Link 3.0.3, mostly a `std::stringstream` no longer linked) |
 
 `tools/qemu-link-mesh-witness.sh` (root, iproute2, docker; CI job
-`qemu-link-mesh-witness`) puts four Link peers from three implementations on one bridge:
+`qemu-link-mesh-witness`) puts five Link peers from four implementations on one bridge:
 - two emulated ESP32s running this component;
 - a desktop build of official Link (`tools/link_host_peer.cpp`);
+- `components/link-c`, this repository's portable C Link library for small devices
+  (`tools/link_c_peer.c`);
 - fm1-base's C port of Link, the code an SMK-37 or FM-1 runs (`tools/fm1_link_peer.c`
   drives `link/link.c`, fetched at a pinned commit, never vendored).
 
-All four must see three peers. Each ESP32's beat phase and fm1-base's must match the
-desktop peer's at the same moment. A tempo committed by the desktop, by an ESP32 or by
-fm1-base must reach every other peer. Measured: joined in 4.0 s; ESP32 phase within
-1.5-2.0 ms median (7.3 ms worst) at 120 BPM, an upper bound because it includes the
-emulated UART delay; fm1-base within 1.3-1.4 ms. Without the emulators, fm1-base and
-official Link on one host agree within ±0.12 ms (median under 0.02 ms), so the mesh
-figure comes from measuring through the emulated ESP32s. `FM1_BASE_COMMIT=none` leaves
+Each must see the other four. Each one's beat phase must match the desktop peer's at the
+same moment. A tempo committed by the desktop, by an ESP32, by link-c or by fm1-base must
+reach every other peer. Measured: joined in 1.8-4.0 s; ESP32 phase within 2-3 ms median
+(6 ms worst) at 120 BPM, an upper bound because it includes the emulated UART delay; link-c
+and fm1-base within 0.1 ms. Without the emulators, link-c and official Link on one host
+agree within ±0.02 ms (5-95%), and fm1-base within ±0.12 ms. `FM1_BASE_COMMIT=none` leaves
 fm1-base out.
 
 ## Many devices in one session
@@ -120,12 +121,12 @@ C++ exceptions) does not run on that chip. Two routes:
    - Its own small stack, `wifi_stack = "own"`: a WPA2-PSK station plus an AP mode, with
      ARP, DHCP, IGMP and UDP, and no TCP.
 
-   It also ships a C port of the Link protocol (`link/`, `link = true`, GPL-3.0-only for
-   the whole firmware): integer-only, no sockets or threads, driven by `lk_rx` and
-   `lk_poll` from the main loop. Its README gives 139 KB of flash and 29 KB of RAM for
-   `examples/link` on the own stack. That port already joins this mesh: the mesh witness
-   runs it beside the ESP32s and official Link, and it agrees on peers, phase and tempo
-   both ways (above). What's missing for an SMK-37 Link firmware:
+   For Link it can use `components/link-c` (GPL-2.0-or-later, README there): no sockets,
+   threads, heap, floating point or 64-bit division, about 7 KB of code and 1.9 KB of RAM,
+   plus a 24 ppqn clock with Start/SPP on the bar. fm1-base's platform layer gives it what
+   it needs (two UDP ports, the multicast join, its address and a microsecond clock). fm1-base
+   also ships its own C port of Link (`link/`, GPL-3.0-only for the whole firmware), which
+   joins this mesh too. What's missing for an SMK-37 Link firmware:
    - felucca-bsp lists the SMK-37 Elite as "Planned. Not started."
    - The SMK-37 board layer (key matrix, analog inputs, display, pad LEDs, flash map)
      comes from the fm1-to-smk37 kit, and the Felucca `smk37` branch is its reference.

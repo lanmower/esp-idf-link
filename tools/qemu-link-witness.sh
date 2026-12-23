@@ -38,6 +38,10 @@ if [ "${QEMU_LINK_WITNESS_MESH:-0}" = 1 ]; then
     -I"$root/components/espressif__asio/asio/asio/include" \
     -o "$out/link_host_peer" "$here/link_host_peer.cpp" -pthread
   mesh=(--mesh "$out/link_host_peer")
+  # This repository's portable C Link library (components/link-c) as a peer (tools/link_c_peer.c).
+  gcc -std=c11 -O2 -Wall -Wextra -Werror -I"$root/components/link-c/include" -o "$out/link_c_peer" \
+    "$here/link_c_peer.c" "$root/components/link-c/link_c.c" "$root/components/link-c/link_c_clock.c"
+  mesh+=(--link-c "$out/link_c_peer")
   if [ -n "${QEMU_LINK_WITNESS_FM1:-}" ]; then
     # fm1-base's C port of Link (SMK-37 / FM-1) as a fourth peer (tools/fm1_link_peer.c).
     gcc -std=c11 -O2 -Wall -Wextra -Werror -I"$QEMU_LINK_WITNESS_FM1" \
