@@ -70,31 +70,80 @@ Measured on ESP32 with IDF 6.2, Link 5.0b4:
 | Link task stack used | about 5.8 KB of 8192 (2368 B never touched) |
 | Ticker firmware image | 1,141,705 B (1,313,133 B on Link 3.0.3, mostly a `std::stringstream` no longer linked) |
 
-## Devices that cannot run ESP-IDF (for example the M-VAVE SMK-37)
+`tools/qemu-link-mesh-witness.sh` (root, iproute2, docker; CI job
+`qemu-link-mesh-witness`) puts two emulated ESP32s and a desktop build of official Link
+(`tools/link_host_peer.cpp`) on one bridge. All three must see two peers, and each ESP32's
+beat phase must match the desktop peer's at the same moment. A tempo set on the desktop
+must reach both ESP32s, and one set on an ESP32 must reach the desktop. Measured in
+emulation: joined in 1.9 s, phase within 2.5-3.2 ms at 120 BPM. That is an upper bound,
+because it includes the emulated UART delay.
 
-This component needs an ESP32 running ESP-IDF. Its UDP/IP and timing layers do not run
-elsewhere. M-VAVE does not publish which controller the SMK-37 uses. Adafruit's FM-1
-flasher guide says the related M-VAVE FM-1 uses a JieLi AC791N. There are two routes:
+## Many devices in one session
 
-1. **Bridge (works today).** An ESP32 runs `examples/minimal` and the keyboard follows
-   its clock. Set the keyboard to external clock. `midi_out()` carries the bytes:
-   - UART MIDI to a DIN or TRS MIDI input, as the example does now.
-   - USB host MIDI from an ESP32-S2, S3 or P4 (USB OTG) to a USB-only keyboard. Not
-     written yet.
+Link has no master. Every device that joins the same network shares one tempo and one beat
+grid: ESP32s running this component, other Link firmware, Ableton Live, phone apps, the
+ticker's Raspberry Pi. To keep them in sync:
+
+- **Same network, multicast delivered.** Discovery is UDP multicast to 224.76.78.75:20808.
+  Measurement is unicast ping/pong. An access point or bridge that drops multicast, or
+  filters frames between its ports, splits the session. Docker's iptables FORWARD DROP
+  on a bridge did exactly that in the mesh witness.
+- **Same quantum for bar alignment.** Link aligns phase modulo each peer's own quantum.
+  Devices that should agree on bar lines use the same quantum: 16 in the ticker mesh, 4
+  in the example.
+- **Who sets the tempo.** Any peer may commit a tempo, and every peer follows. A device
+  that commits only on an explicit user action, as the ticker does, never fights the others.
+- **One clock per follower.** Each device emits its own MIDI clock from the shared
+  timeline. Don't chain MIDI clock between Link devices, because each hop adds a
+  follower's lag.
+
+## The M-VAVE SMK-37: native Link over Wi-Fi, or a bridge
+
+The SMK-37 (Pro, Elite, MKE-P37) uses the same JieLi AC791N (WL82) as the M-VAVE FM-1, with
+1 MiB of flash. genkigenki's [fm1-to-smk37](https://github.com/genkigenki/fm1-to-smk37) kit
+verified this on an SMK-37 Pro; for the Elite it is inferred. This component (ESP-IDF, Asio,
+C++ exceptions) does not run on that chip. Two routes:
+
+1. **Native, on the FM-1 open-firmware stack.**
+   [fm1-base](https://github.com/charlesvestal/fm1-base) (MPL-2.0, on
+   [felucca-bsp](https://github.com/hugelton/felucca-bsp)) brings Wi-Fi to the AC791N in two
+   ways:
+   - JieLi's AC79 SDK libraries, with lwIP 2.1.3.
+   - Its own small stack, `wifi_stack = "own"`: a WPA2-PSK station plus an AP mode, with
+     ARP, DHCP, IGMP and UDP, and no TCP.
+
+   It also ships a C port of the Link protocol (`link/`, `link = true`, GPL-3.0-only for
+   the whole firmware). Its README gives 139 KB of flash and 29 KB of RAM for
+   `examples/link` on the own stack. What's missing for an SMK-37 Link firmware:
+   - felucca-bsp lists the SMK-37 Elite as "Planned. Not started."
+   - The SMK-37 board layer (key matrix, analog inputs, display, pad LEDs, flash map)
+     comes from the fm1-to-smk37 kit, and the Felucca `smk37` branch is its reference.
+   - No source says whether the SMK-37's Wi-Fi RF path works.
+   - fm1-base's own stack is documented as WPA2-PSK. The ticker SSID is open, so joining
+     the ticker mesh needs open-network support or a WPA2 SSID.
+   - [fm1-emu](https://github.com/joakimeriksson/fm1-emu) (MIT) emulates the SMK-37
+     panel, but not networking or MIDI out.
+
+   Interop checks for such a port:
+   - The announcement bytes must match `tools/link-payload-wire-witness.sh`'s golden
+     output of official Link.
+   - Phase agreement must hold against official Link, as `tools/qemu-link-mesh-witness.sh`
+     checks for the ESP32.
+2. **Bridge (works today).** An ESP32 runs `examples/minimal` and the keyboard follows its
+   MIDI clock. Set the keyboard to external clock. The SMK-37 Pro and Elite have no DIN
+   MIDI input, so a bridge reaches them through one of these:
+   - USB host MIDI from an ESP32-S2, S3 or P4. Not written yet.
    - A BLE MIDI central. Not written yet.
 
-   Keep `midi_out()` non-blocking. It runs in the esp_timer task, and a blocked write
-   delays every later pulse.
-2. **Native.** Port Link's platform layer to the device's own SDK. Link is header-only
-   C++ that needs exceptions, plus an Asio-capable socket layer (UDP, IPv4 multicast
-   join, non-blocking sockets with select). Use `link/include/ableton/platforms/esp32/`
-   as the template:
-   - `Clock.hpp`: monotonic microseconds.
-   - `Random.hpp`
-   - `ScanIpIfAddrs.hpp`: the interface addresses.
-   - `Context.hpp`: the network task.
-   - `LockFreeCallbackDispatcher.hpp`: app-thread commits.
-   - `Hooks.hpp`: the tunables.
+   Keep `midi_out()` non-blocking. It runs in the esp_timer task.
 
-   Budget for the figures above. A device with no IP stack (BLE or USB only) cannot join
-   Link natively, because Link is UDP/IP. It needs the bridge.
+Porting this component's own platform layer to another chip with an IP stack: use
+`link/include/ableton/platforms/esp32/` as the template:
+- `Clock.hpp`: monotonic microseconds.
+- `Random.hpp`
+- `ScanIpIfAddrs.hpp`: the interface addresses.
+- `Context.hpp`: the network task.
+- `LockFreeCallbackDispatcher.hpp`
+- `Hooks.hpp`
+
+Link itself needs exceptions and an Asio-capable socket layer.

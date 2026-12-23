@@ -207,6 +207,7 @@ Verified against current main/; facts formerly carried as code comments.
 
 - Link task stack: 5.0b4 overflowed 6144 B (the 3.x size) under run() in QEMU; default 8192 (Kconfig LINK_ESP_TASK_STACK). toPayload(PeerState) was a 3200 B frame (operator+ Payload copies); now a view, wire bytes pinned by tools/link-payload-wire-witness.sh. Example high-water 2368 B free; ticker reads it as link_stack_free on 20813 (diag hooks log from the Link task).
 - 5.0b4 isPeerStateFromSource drops a peer state whose mep4/aep4 address != datagram source (diag rx_fail "peer state endpoint is not the sender"). The relay preserves source IP; a Pi state with source != mep4 would now be dropped where 3.x kept it (cfddf6d/4481a5a). Unverified on the mesh.
-- Local toolchain: dockerd in the container; docker run --network host with the proxy env, SSL_CERT_FILE/REQUESTS_CA_BUNDLE=/ca.crt and /root/.ccr/ca-bundle.crt mounted (component registry fails otherwise), image = Dockerfile digest; ticker build ~90-115 s.
-- QEMU (in the IDF image): tools/qemu-link-witness.sh, two -M esp32 nodes on -nic socket,model=open_eth,udp=,localaddr= (not -nic dgram); no strap_mode global (boots to download mode); QEMU UART has no RX timeout interrupt, so uart_set_rx_full_threshold(UART_NUM_0, 1); rm a stale sdkconfig (Kconfig defaults skip it).
+- Local toolchain: dockerd in the container; docker run --network host, proxy env, SSL_CERT_FILE/REQUESTS_CA_BUNDLE=/ca.crt and /root/.ccr/ca-bundle.crt mounted (else no component registry), image = Dockerfile digest; ticker build ~90-115 s.
+- QEMU: no strap_mode global (boots to download mode); QEMU UART has no RX-timeout IRQ (uart_set_rx_full_threshold(UART_NUM_0, 1)). Mesh witness (2 ESP32 + desktop official Link): phase within ~3 ms.
+- SMK-37 = JieLi AC791N: native Link = fm1-base link/ C port + own Wi-Fi stack (README); add_repo of outside repos refused in auto mode.
 
