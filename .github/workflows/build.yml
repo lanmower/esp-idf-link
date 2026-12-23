@@ -247,7 +247,7 @@ jobs:
         with:
           submodules: false
 
-      - name: QEMU Link mesh witness (ESP32 x2 + desktop Link)
+      - name: QEMU Link mesh witness (ESP32 x2 + desktop Link + fm1-base Link)
         run: sudo bash tools/qemu-link-mesh-witness.sh
 
       - name: Upload mesh logs

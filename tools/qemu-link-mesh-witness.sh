@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Two emulated ESP32s and a desktop build of official Link (tools/link_host_peer.cpp) on one
+# Two emulated ESP32s, a desktop build of official Link (tools/link_host_peer.cpp) and fm1-base's
+# C port of Link (the code an M-VAVE SMK-37 / FM-1 runs, driven by tools/fm1_link_peer.c) on one
 # virtual Ethernet bridge: every peer must agree on peers, tempo and beat phase.
 # (tools/qemu_link_witness.py --mesh). Runs on a Linux host as root, with iproute2 and docker:
 # the bridge and taps live in the host's network namespace, the build and the emulators run in
@@ -24,6 +25,21 @@ cleanup() {
 }
 trap cleanup EXIT
 cleanup
+
+# fm1-base's link/link.c (GPL-3.0-only) at a pinned commit, fetched for the run, never vendored.
+# FM1_BASE_COMMIT=none leaves it out (the mesh then has three peers).
+fm1_commit="${FM1_BASE_COMMIT:-866a9008dd8782e75dfed58e2577154357c6cc44}"
+fm1_env=()
+if [ "$fm1_commit" != none ]; then
+  fm1="$root/build-qemu-witness/fm1-base"
+  if [ "$(git -C "$fm1" rev-parse HEAD 2>/dev/null)" != "$fm1_commit" ]; then
+    rm -rf "$fm1"
+    git init -q "$fm1"
+    git -C "$fm1" fetch -q --depth 1 https://github.com/charlesvestal/fm1-base "$fm1_commit"
+    git -C "$fm1" checkout -q FETCH_HEAD
+  fi
+  fm1_env=(-e QEMU_LINK_WITNESS_FM1=/project/build-qemu-witness/fm1-base/link)
+fi
 ip link add lkbr0 type bridge
 # No IGMP querier on this segment: flood multicast instead of snooping it away.
 echo 0 > /sys/class/net/lkbr0/bridge/multicast_snooping
@@ -40,5 +56,5 @@ done
 # shellcheck disable=SC2086
 docker run --rm --network host --cap-add NET_ADMIN --device /dev/net/tun \
   ${QEMU_LINK_MESH_DOCKER_ARGS:-} \
-  -e QEMU_LINK_WITNESS_MESH=1 -e QEMU_LINK_WITNESS_OUT=/project/build-qemu-witness/mesh \
+  -e QEMU_LINK_WITNESS_MESH=1 "${fm1_env[@]}" -e QEMU_LINK_WITNESS_OUT=/project/build-qemu-witness/mesh \
   -v "$root":/project -w /project "$image" bash tools/qemu-link-witness.sh

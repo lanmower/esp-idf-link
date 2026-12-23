@@ -38,6 +38,12 @@ if [ "${QEMU_LINK_WITNESS_MESH:-0}" = 1 ]; then
     -I"$root/components/espressif__asio/asio/asio/include" \
     -o "$out/link_host_peer" "$here/link_host_peer.cpp" -pthread
   mesh=(--mesh "$out/link_host_peer")
+  if [ -n "${QEMU_LINK_WITNESS_FM1:-}" ]; then
+    # fm1-base's C port of Link (SMK-37 / FM-1) as a fourth peer (tools/fm1_link_peer.c).
+    gcc -std=c11 -O2 -Wall -Wextra -Werror -I"$QEMU_LINK_WITNESS_FM1" \
+      -o "$out/fm1_link_peer" "$here/fm1_link_peer.c" "$QEMU_LINK_WITNESS_FM1/link.c"
+    mesh+=(--fm1 "$out/fm1_link_peer")
+  fi
 fi
 
 python "$here/qemu_link_witness.py" "${mesh[@]}" "$out/flash.bin" "$out/efuse.bin" "$out/run"
