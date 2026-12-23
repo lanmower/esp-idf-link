@@ -12,7 +12,7 @@
 //     BLE-MIDI or the keyboard's internal MIDI router.
 //
 // Serial console commands (one character): t = tempo +13 BPM, d = disable Link,
-// e = enable Link, s = status now.
+// e = enable Link, s = status now, b = beat now (one "beatnow" line).
 
 #include <ableton/Link.hpp>
 
@@ -29,6 +29,7 @@
 #include <atomic>
 #include <cinttypes>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 #if CONFIG_LINK_MINIMAL_NET_OPENETH
@@ -231,6 +232,17 @@ void handle_command(char c)
     g_link->enable(true);
     ESP_LOGI(TAG, "cmd: link enabled");
     break;
+  case 'b':
+  {
+    // Beat right now, for a phase comparison against another peer: printed straight
+    // after it is computed, without the status task's 1 s cadence.
+    const auto state = g_link->captureAppSessionState();
+    const double beat = state.beatAtTime(g_link->clock().micros(), kQuantum);
+    std::printf("beatnow beat=%.5f peers=%u bpm=%.3f\n", beat,
+                static_cast<unsigned>(g_link->numPeers()), state.tempo());
+    std::fflush(stdout);
+    break;
+  }
   default:
     break;
   }

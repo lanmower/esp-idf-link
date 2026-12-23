@@ -14,6 +14,12 @@ run exactly as on a device. Checks, in order:
   5. the MIDI clock keeps running on B: pulses per second match the tempo
   6. B sent MIDI Start exactly once, with a pulse on a Link bar line
 
+With --mesh <link_host_peer>, the two nodes sit on taps of a bridge that also carries a
+desktop build of official Link (tools/link_host_peer.cpp, set up by
+tools/qemu-link-mesh-witness.sh), and the checks are: all three see two peers; each ESP32's
+beat phase matches the desktop peer's at the same moment; a tempo committed on the desktop
+reaches both ESP32s; a tempo committed on an ESP32 reaches the desktop.
+
 Usage: qemu_link_witness.py <flash.bin> <efuse.bin> <workdir>
 """
 import os
@@ -32,7 +38,7 @@ STATUS = re.compile(
 
 
 class Node:
-    def __init__(self, name, node_id, flash, efuse, local_port, remote_port, workdir):
+    def __init__(self, name, node_id, flash, efuse, nic, workdir):
         self.name = name
         self.node_id = node_id
         self.lines = []
@@ -44,8 +50,7 @@ class Node:
             "-drive", f"file={efuse},if=none,format=raw,id=efuse",
             "-global", "driver=nvram.esp32.efuse,property=drive,value=efuse",
             "-global", "driver=timer.esp32.timg,property=wdt_disable,value=true",
-            "-nic",
-            f"socket,model=open_eth,udp=127.0.0.1:{remote_port},localaddr=127.0.0.1:{local_port}",
+            "-nic", nic,
             "-display", "none", "-monitor", "none", "-serial", "stdio",
         ]
         self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -102,8 +107,125 @@ class Node:
         self.log.close()
 
 
+class HostPeer:
+    """The desktop Link peer (tools/link_host_peer.cpp): official Link, Linux platform."""
+
+    def __init__(self, binary, quantum, workdir):
+        self.log = open(os.path.join(workdir, "host-peer.log"), "w", buffering=1)
+        self.proc = subprocess.Popen([binary, str(quantum)], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, text=True, bufsize=1)
+        self.log.write(self.proc.stdout.readline())
+
+    def ask(self, command):
+        self.proc.stdin.write(command + "\n")
+        self.proc.stdin.flush()
+        reply = self.proc.stdout.readline().strip()
+        self.log.write(f"{command} -> {reply}\n")
+        return reply
+
+    def beat(self):
+        t = time.monotonic()
+        parts = self.ask("b").split()
+        return t, float(parts[1]), int(parts[3]), float(parts[5])
+
+    def stop(self):
+        if self.proc.poll() is None:
+            self.proc.stdin.write("q\n")
+            self.proc.stdin.flush()
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        self.log.close()
+
+
+BEATNOW = re.compile(r"beatnow beat=(-?[\d.]+) peers=(\d+) bpm=([\d.]+)")
+QUANTUM = 4.0
+
+
+def phase_error(esp_beat, host_beat):
+    """Signed difference of the two beats modulo the quantum, in (-q/2, q/2]."""
+    d = (esp_beat - host_beat) % QUANTUM
+    return d - QUANTUM if d > QUANTUM / 2 else d
+
+
+def mesh_checks(nodes, host, check):
+    """Two ESP32s and a desktop official-Link peer on one bridge: every pair agrees."""
+    t_start = time.monotonic()
+    joined = [n.wait_for(r"status peers=2 ", timeout=120) for n in nodes]
+    host_peers = 0
+    while time.monotonic() - t_start < 120:
+        host_peers = host.beat()[2]
+        if host_peers == 2:
+            break
+        time.sleep(0.25)
+    check("mesh: each ESP32 sees two peers and the desktop peer sees two",
+          all(joined) and host_peers == 2, f"after {time.monotonic() - t_start:.1f} s")
+    if not all(joined):
+        return
+    # Let the session measurements settle before comparing timelines.
+    time.sleep(3.0)
+
+    for n in nodes:
+        errors = []
+        for _ in range(15):
+            mark = n.mark()
+            t0, h0, _, bpm = host.beat()
+            n.send("b")
+            m = n.wait_for(r"beatnow ", since=mark, timeout=5)
+            t1, h1, _, _ = host.beat()
+            if not m:
+                continue
+            with n.lock:
+                stamp = next(st for st, line in n.lines[mark:] if "beatnow" in line)
+            esp_beat = float(BEATNOW.search(m.string).group(1))
+            # The host beat at the moment the ESP line arrived, interpolated between the
+            # two host readings around it (node stamps are relative to the node's t0).
+            t_arrival = n.t0 + stamp
+            frac = 0.0 if t1 == t0 else min(1.0, max(0.0, (t_arrival - t0) / (t1 - t0)))
+            host_at_arrival = h0 + (h1 - h0) * frac
+            errors.append(phase_error(esp_beat, host_at_arrival))
+            time.sleep(0.2)
+        if not errors:
+            check(f"node {n.name} phase matches the desktop peer", False, "no beatnow lines")
+            continue
+        ms_per_beat = 60000.0 / bpm
+        abs_err = sorted(abs(e) for e in errors)
+        median = abs_err[len(abs_err) // 2]
+        worst = abs_err[-1]
+        # The ESP line arrives after the beat was read (emulated UART, host scheduling),
+        # so the error is an upper bound; a timeline mismatch would be a whole offset.
+        check(f"node {n.name} phase matches the desktop peer",
+              median <= 0.02 and worst <= 0.05,
+              f"{len(errors)} samples, |error| median {median:.4f} beat "
+              f"({median * ms_per_beat:.1f} ms), max {worst:.4f} beat "
+              f"({worst * ms_per_beat:.1f} ms) at {bpm:.2f} BPM")
+
+    marks = [n.mark() for n in nodes]
+    host.ask("t 140")
+    got = [n.wait_for(r"tempo changed: 140\.00", since=k, timeout=20) for n, k in zip(nodes, marks)]
+    check("desktop peer commits 140 BPM: both ESP32s follow", all(got))
+
+    nodes[0].send("t")
+    deadline = time.monotonic() + 20
+    bpm = 0.0
+    while time.monotonic() < deadline:
+        bpm = host.beat()[3]
+        if abs(bpm - 153.0) < 0.01:
+            break
+        time.sleep(0.25)
+    check("ESP32 a commits +13 BPM: the desktop peer follows", abs(bpm - 153.0) < 0.01,
+          f"desktop bpm {bpm:.3f}")
+
+
 def main():
-    flash, efuse, workdir = sys.argv[1:4]
+    args = sys.argv[1:]
+    host_binary = None
+    if "--mesh" in args:
+        i = args.index("--mesh")
+        host_binary = args[i + 1]
+        del args[i:i + 2]
+    flash, efuse, workdir = args[0:3]
     os.makedirs(workdir, exist_ok=True)
     images = {}
     for name in ("a", "b"):
@@ -112,9 +234,16 @@ def main():
         shutil.copyfile(flash, images[name][0])
         shutil.copyfile(efuse, images[name][1])
 
-    a = Node("a", 11, *images["a"], 47011, 47012, workdir)
-    b = Node("b", 12, *images["b"], 47012, 47011, workdir)
+    if host_binary:
+        # Taps lktap11/lktap12 on a bridge at 10.0.0.1, made by tools/qemu-link-mesh-witness.sh.
+        nics = [f"tap,ifname=lktap{i},script=no,downscript=no,model=open_eth" for i in (11, 12)]
+    else:
+        nics = ["socket,model=open_eth,udp=127.0.0.1:47012,localaddr=127.0.0.1:47011",
+                "socket,model=open_eth,udp=127.0.0.1:47011,localaddr=127.0.0.1:47012"]
+    a = Node("a", 11, *images["a"], nics[0], workdir)
+    b = Node("b", 12, *images["b"], nics[1], workdir)
     nodes = (a, b)
+    host = HostPeer(host_binary, QUANTUM, workdir) if host_binary else None
     results = []
 
     def check(label, ok, detail=""):
@@ -128,6 +257,10 @@ def main():
                 check(f"{n.name} boots to the node prompt", False)
                 return 1
             n.send(f"node {n.node_id}\n")
+
+        if host:
+            mesh_checks(nodes, host, check)
+            return finish(results, nodes, "QEMU LINK MESH WITNESS")
 
         t_start = time.monotonic()
         joined = [n.wait_for(r"status peers=1 ", timeout=120) for n in nodes]
@@ -181,9 +314,15 @@ def main():
     finally:
         for n in nodes:
             n.stop()
+        if host:
+            host.stop()
 
+    return finish(results, nodes, "QEMU LINK WITNESS")
+
+
+def finish(results, nodes, title):
     ok = all(results)
-    print(f"QEMU LINK WITNESS: {'PASS' if ok else 'FAIL'} ({sum(results)}/{len(results)})")
+    print(f"{title}: {'PASS' if ok else 'FAIL'} ({sum(results)}/{len(results)})")
     if not ok:
         for n in nodes:
             print(f"--- tail of node {n.name}")

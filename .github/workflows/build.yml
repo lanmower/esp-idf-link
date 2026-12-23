@@ -235,3 +235,26 @@ jobs:
           path: build-qemu-witness/run
           if-no-files-found: ignore
           retention-days: 14
+
+  qemu-link-mesh-witness:
+    # Two emulated ESP32s and a desktop build of official Link on one bridge (taps need
+    # root and the runner's network namespace, so this job runs on the runner, not in a
+    # job container; the build and emulators run in the pinned IDF image via docker).
+    needs: resolve-idf-image
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: QEMU Link mesh witness (ESP32 x2 + desktop Link)
+        run: sudo bash tools/qemu-link-mesh-witness.sh
+
+      - name: Upload mesh logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-link-mesh-witness-${{ github.sha }}
+          path: build-qemu-witness/mesh/run
+          if-no-files-found: ignore
+          retention-days: 14

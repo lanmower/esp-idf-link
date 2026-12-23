@@ -30,4 +30,14 @@ from idf_py_actions.qemu_ext import QEMU_TARGETS
 open(sys.argv[1], "wb").write(QEMU_TARGETS["esp32"].default_efuse)
 PY
 
-python "$here/qemu_link_witness.py" "$out/flash.bin" "$out/efuse.bin" "$out/run"
+mesh=()
+if [ "${QEMU_LINK_WITNESS_MESH:-0}" = 1 ]; then
+  # Desktop official-Link peer for the mesh run (tools/qemu-link-mesh-witness.sh).
+  g++ -std=c++17 -O2 -Wall -Wextra -Werror -Wno-multichar -DLINK_PLATFORM_LINUX=1 \
+    -I"$root/components/link-esp/link/include" \
+    -I"$root/components/espressif__asio/asio/asio/include" \
+    -o "$out/link_host_peer" "$here/link_host_peer.cpp" -pthread
+  mesh=(--mesh "$out/link_host_peer")
+fi
+
+python "$here/qemu_link_witness.py" "${mesh[@]}" "$out/flash.bin" "$out/efuse.bin" "$out/run"
