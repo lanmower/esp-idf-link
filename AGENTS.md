@@ -1,7 +1,7 @@
 # esp-idf-link — agent notes
 
 CLAUDE.md starts with @AGENTS.md; durable facts live here, not in code — don't extend CLAUDE.md.
-Compacted 2026-11-05; join-hold entry 2026-12-16.
+Compacted 2026-11-05; join-hold 2026-12-16; Link 5.0b4 2026-12-23 (budget, porting: link-esp README).
 
 ## Mesh with ../aloopprime: paired invariants (change BOTH or the mesh splits)
 
@@ -25,18 +25,15 @@ Supervisor (wifi_config.cpp, 2 s; RECONNECT_TRIES=30, IGMP re-assert 30 s): STA 
 
 Reading peers=0: gw(ok=1) gateway up; dst= on a high port (192.168.4.1:54146) = announcement arrived, Link unicast-pinging -> failure is ping/pong NOT multicast. dst is HOST order (asio to_v4().to_uint() vs network-order ip4_addr_t::addr) -> htonl before IP2STR; pre-579d4ef images reversed it (99.168.4.1 trap).
 
-Link peer loss (read-only tree, do NOT patch): UdpMessenger.hpp:75-77 swallows send errors, platforms/esp32/Context.hpp discards the exception handler -> asio/Context.hpp catch loop not compiled, repairGateway dead; equivalent (gateway erase + 5 s rescan) via PeerGateways Callback::operator(). Routes: TTL ~6 s; ByeBye; gatewayClosed (Peers.hpp:137-144 triggers, Peers.hpp:302-312 erases ALL peers on that address — the 1->0-no-Wi-Fi-event route, also enable(false) clear()); resetPeers().
+Link peer loss (5.0b4): send errors are swallowed in UdpMessenger::sendPeerState (UdpSendException) and PingResponder/Measurement (runtime_error), after the broadcast timer re-arms; the owned esp32 Context ignores its ExceptionHandler, so PeerGateways::repairGateway never runs; equivalent (gateway erase + 5 s rescan) via PeerGateways Callback::operator(). Routes: TTL ~6 s; ByeBye; Peers gatewayClosed erases ALL peers on that address (the 1->0-no-Wi-Fi-event route, also enable(false) clear()); resetPeers().
 
 Link checklist (both trees): App captureAppSessionState()/commitAppSessionState() off audio thread, AudioSessionState variants only on it; start/stop sync OFF: clock-only mesh (b94ac2d), isPlaying() false all session (transport ESP-local), re-enable needs BOTH trees + flash; three callbacks on a Link thread, Realtime-safe: no (bounded logging/atomics); setTempo rewrites EVERY peer (here only explicit LTMP); interface readiness race: 500 ms settle before Link construction, IGMP re-assert every 30 s never one-shot; Pi advertises one NodeState per IFF_RUNNING interface -> mep4 flips 192.168.4.1 <-> ICS, Peers::sawPeerOnGateway caches last; off-link mep4 counted/logged never dropped (cfddf6d reverted 4481a5a).
 
-Vendored Link is a checked-in FORK: components/link-esp/link patched copy (1506 files, no nested .git); git submodule update clobbers silently (stale .gitmodules removed; Dockerfile/setup.sh/build.yml don't init submodules); patches Socket.hpp, PeerGateways.hpp, UdpMessenger.hpp, Controller.hpp, Peers.hpp, Sessions.hpp (logging-only wifi_link_sess_note hook, LINK_SESS lines; tools/link-session-log-witness.sh) — re-apply on bump. Two API traps (host-compile, device-break): asio send_to(buffer, to, 0, ec) (flags AFTER endpoint, opposite Boost); PeerState::endpoint data member vs MeasurementService/PingResponder/Socket::endpoint() methods. Compiled asio is components/espressif__asio 1.32.0, not vendored 1.17.0 (errno 12/ENOMEM prints "Not enough space"); wire tempo is truncated int64 micros/beat (Tempo.hpp:52). Relay hook is the divergence: platforms/asio/Socket.hpp calls extern "C" wifi_link_multicast_forward(...) on every send -> wifi_config.cpp unicast-copies discovery datagrams across the SoftAP boundary; any bump must re-apply it (losing it = silent non-discovery), gated if (!g_ap_active) return; Socket::send retries failed send_to 3x, 1..8-tick backoff, logs ok/retry/attempt/giveup + errno (cfddf6d, 0a8760c).
+Vendored Link = upstream Link-5.0b4 subset (116 files: include/, cmake_include/, licences; no tests, examples or asio module), regenerated ONLY by python3 tools/link-transpose.py <upstream-tree> . (exact-match patches, each must match once; owned esp32 Hooks.hpp/Context.hpp/LockFreeCallbackDispatcher.hpp carried across); never hand-merge or git submodule update. Patches: Socket send retry (LINK_ESP_SEND_ATTEMPTS 3, 1..8-tick backoff, ok/retry/attempt/giveup + errno) and send hook; diag in UdpMessenger/PeerGateways/Measurement/PingResponder/Peers/ScanIpIfAddrs (0-address netif skipped); Sessions LINK_SESS notes (tools/link-session-log-witness.sh); steady_timer timers; PeerState payload view; truncating Beats/Tempo (wire tempo = truncated int64 micros/beat). Hook calls compile only with CONFIG_LINK_ESP_SEND_HOOK/CONFIG_LINK_ESP_DIAG_HOOKS (default n; ticker sdkconfig.defaults sets both; wifi_config.cpp #errors without them). Relay hook: Socket::send calls extern "C" wifi_link_multicast_forward(...) after each send -> wifi_config.cpp unicast-copies discovery datagrams across the SoftAP, gated if (!g_ap_active) return; losing it = silent non-discovery. API traps (host-compile, device-break): asio send_to(buffer, to, 0, ec) (flags AFTER endpoint); PeerState::endpoint member vs ::endpoint() methods. Compiled asio = components/espressif__asio 1.32.0 (ENOMEM prints "Not enough space").
 
-## Session admission, LINK_SESS and mailbox test (series 4-9)
+## Session admission, LINK_SESS (series 4-9)
 
-Hook `LINK_SESS_HOOK` (Sessions.hpp; 0 on main). Experiment, never committed: link_sess_experiment=true, hook=1, MEMP_STATS=1, --wrap tx/tx_by_ref/reg_rxcb; RXP = Wi-Fi RX per port, msr = socket deliveries.
-Joins (series 4-9): production mbox6 5/10 at 23-30 s; hook+capture 9/10 at 12.6-15.8 s; mbox32 2-10/10 (production mbox32 reverted fbab106). Bisect 0390a32: MEMP, dump, TX-done, TX-wrap, RX trampoline each not the cause (14-16.5 s when off). RX-port tally (msr) off with fail-log on: 0/10; the tally is the cause, why unknown; that build is not production-safe, never ship.
-Delivery: pong loss after the STA rxcb; fixed by the mailbox size (see Join hold).
-TX pool: dynamic TX (max 128).
+LINK_SESS_HOOK (Hooks.hpp; 0 on main) gates the msr/RX-port tallies. Never ship hook=1 with the msr RX-port tally: alone it broke joins 0/10 (series 4-9, cause unknown); MEMP, dump, TX-done/TX-wrap and RX trampoline were each cleared (bisect 0390a32). Production mbox32 was reverted (fbab106); the pong loss was the 6-slot UDP mailbox (Join hold). TX pool: dynamic TX (max 128).
 
 ## Join hold and formation (2026-12-16)
 
@@ -92,7 +89,7 @@ TX_PROBE_PORT 34999). Authoritative table: readme.md ## Network ports.
 |20810|esp -> group ~50 Hz|LCLK + Link-clock micros|phase for peers behind a unicast-RX wall|
 |20811|looper -> esp|LTMP 12 B tempo-only / 28 B tempo+phase; LRST 4 B|set tempo/phase; session bounce|
 |20812|esp -> group ~10 Hz|TTMP + microsPerBeat + beatOrigin microbeats + timeOrigin micros|esp -> looper timeline|
-|20813|req/resp|any 1..64 B -> one-line JSON|status: peers/bpm/playing/beat/phase/quantum/ap/metro/pot0/pot1 (was 20812)|
+|20813|req/resp|any 1..64 B -> one-line JSON|status: peers/bpm/playing/beat/phase/quantum/ap/link_stack_free/metro/pot0/pot1 (was 20812)|
 |34999|esp -> gw / group|diagnostic|log_tx_probe every 10 s + log_send_failure_probe; nothing replies|
 
 - Every multicast send must iterate netifs and set IP_MULTICAST_IF per interface (esp_netif_next_unsafe), else a raw socket exits the wrong interface on a dual-netif device.
@@ -130,23 +127,9 @@ Device 54e3d17 (ELF b65e475f9). Acceptance: retention >=95% after t+60 s from co
 
 Witnesses run in CI host-witness (build.yml): phrase-predictability-witness.sh/.cpp (guarded MIRROR, parity guard over main/ and vendored Link), phrase_scheduler_fuzz.py (1000 seeds), phrase_telemetry_analyzer.py (self-test), control-model and bass-loop witnesses. 30-min 1 Hz baseline: zero gaps, 56 phrase boundaries, mean spacing 31.999937 s vs 32.0 s. Peer loss after the 8 s force_start latch sets s_pending_realign on 1->0 (fccce9c).
 
+## Bass sequencer residue (readme.md has the pad table and operation)
 
-## Bass sequencer: eight-beat loop, pads and dials
-
-main/bass_engine.cpp tick scheduler (12 ticks/sixteenth, 48/beat) driven by Link beat;
-main/state_machine.cpp maps pads/dials; main/control_model.{h,cpp} holds 16 settings +
-ctl::LoopTrack.
-
-|Pad|Single tap (dial 0 / 1)|Double tap + hold (dial 0 / 1)|
-|---|---|---|
-|0|scale / width|gate width / arp speed|
-|1|pitch offset / 32-step rhythm|random octave / random drop-out|
-|2|LFO type / LFO speed (mod wheel CC 1)|LFO width / filter shift (CC 74)|
-|3|sidechain gate / octave|loop window / chromatic aberration|
-
-- Loop at most eight beats (2 bars, 32 steps): ctl::kLoopBars=2; window dial reads LIVE value never the track (a recorded window reverted at the very turnaround it should apply, so the loop never shortened); shortened window takes effect at next turnaround of NEW length.
-- Single tap selects single settings, starts sequencer; double tap + hold routes dials to double settings. Fill: two pads mark passed steps filled, three mark removed; no rhythm copy, unheld steps follow it; fill/unfill taps don't start sequencer; four pads reset settings/recordings/fill to defaults and stop sequencer.
-- Recording (ctl::LoopTrack): dials act only while a pad is held; touch lasts hold, ends on release (kTouchHoldUs=250000 expiry on input clock). startRecording(float) starts a clean line: clears per-step values, current dial value = fallback for unvisited steps; while touched valueAt records live value at every step passed (still positions included). On release the last value is the fallback FOREVER, across all passes (the old "holds until turnaround, then kept/replays" wording is misleading). With two/three pads held both dial settings record for the whole tap; release stops it.
+main/bass_engine.cpp 12 ticks/sixteenth (48/beat) on Link beat. A recorded loop window reverted at the very turnaround it should apply (loop never shortened), hence LIVE read. Fill copies no rhythm (unheld steps follow it); fill/unfill taps don't start the sequencer. Touch expiry kTouchHoldUs=250000 on the input clock; a released touch's last value is the fallback FOREVER, across all passes. Two/three pads held: both dial settings record for the whole tap.
 
 ## HTTP clip server (8080) and SPIFFS
 
@@ -189,12 +172,11 @@ pot1 = note length (0..2), pot2 = velocity (0..1).
 
 ## ESP-IDF 6.x breaks absorbed, and comment sweep
 
-IDF 6.x breaks (each re-breaks on a bump): esp_netif_next() -> esp_netif_next_unsafe() (6.1, Link ScanIpIfAddrs.hpp); driver/adc.h removed -> hall_sensor_read() stub main/io_helpers.cpp; CONFIG_LWIP_PBUF_POOL_SIZE dropped. Comment count: re-measure (2026-10-11 "0" is stale).
+IDF 6.x breaks (each re-breaks on a bump): esp_netif_next() -> esp_netif_next_unsafe() (6.1, Link ScanIpIfAddrs.hpp); driver/adc.h removed -> hall_sensor_read() stub main/io_helpers.cpp; CONFIG_LWIP_PBUF_POOL_SIZE dropped.
 
 ## mc-420 and the sibling trees
 
 mc-420 is the Pi-side peer (aloop); sibling /config/workspace/mc-420 is reachable by SendMessage. ../aloopprime is fetch-only (origin.pushurl = no-push): git_finalize commits, gm refuses push; never edit .git/config. Pi ssh credentials are read-only probing, never commit; the fixed SSH host key stays out of git (owner 2026-10-26). Campaign PRD rows live in gm's PRD store, not here.
-
 
 ## Comment-sweep facts (INVARIANT 4, 2026-11-05)
 Verified against current main/; facts formerly carried as code comments.
@@ -210,7 +192,6 @@ Verified against current main/; facts formerly carried as code comments.
 - prd_add/prd_resolve: fields FLAT (nested payload body overflowed pre-0.2.267). prd_resolve REQUIRES bound witness: witness_dispatch_id, OR all four witness_exit_code (0), witness_output_sha256, witness_output_path (project-relative, re-hashed/re-read), witness_ts (RFC 3339); wants resolution, not reason.
 - git_show rev/stat/path (paged via offset/next_offset); git_log limit/range/path; bash/exec_js script in body/raw_body; session_id mandatory on every call.
 
-
 ## Transport realign on a Link origin shift, and phase lock (2026-11-08/09)
 
 - Link origin shift (fc5acfa; witness fix 166a2e8; CI run 42597578792 green on build and host-witness; CI bin 69ba16c flashed, Hash verified, MAC e4:65:b8:77:0d:14): handle_link_sync (link_sync.cpp, before detectQuantumBoundary) feeds main/link_origin_guard.h the origin-relative beat beatAtTime(time, 1e9) = beat minus beat origin. It stays continuous under setTempo and clock-offset correction and restarts at any forced beat. A jump above 1/24 beat sets s_pending_realign and resets s_phrase_baseline_captured, so Start or Continue (with SPP) fires at the next phrase boundary, never at the jump. Witness: tools/link-origin-realign-witness.cpp (real Link headers, CI); tools/link-origin-parity.py fails on the pre-fix source (six PARITY FAIL lines).
@@ -220,4 +201,12 @@ Verified against current main/; facts formerly carried as code comments.
 - Phase lock: midi-f8-capture.py and link-phase-probe.py --no-midi over the same 60 s; analyse with tools/link-phase-analyse.py (circular centre; LOCKED = stdev < 1 ms and no 5 s centre step > 0.05 pulse). Host beat residual <= 0.3 ms; the F8-to-grid steps are ESP-side, 1-3.5 ms at 174 BPM, mostly ~35 s after a tempo change. Locked in 2 of 11 runs before 4057302 and 0 of 8 after (not significant). Unconfirmed candidate: log_drain (4057302) and link_diag (dc1921e) at priority 2, time-sliced with the Link task every 10 ms; the fix would be priority 1. Not built.
 - Stall fix 4057302 holds: HEAD runs show 0 F8 gaps over 20 ms; pre-fix builds show 2-33 gaps, up to 116 ms.
 
-- Link measurement pacing (2026-11-13): ~4.2-4.6 s/ping, not Asio's timer clock (steady_timer swap changed nothing); ESP_PLATFORM AsioTimer = esp_timer one-shot posted to the io_service. Witness: tools/link-measurement-timer-witness.sh.
+- Link measurement pacing ~4.2-4.6 s/ping (2026-11-13) was measured on 3.x (esp_timer AsioTimer, gptimer poll_one); 5.0b4 runs io_context::run() with asio::steady_timer, one measurement socket per gateway, 12 x 250 ms retries; re-measure on a device. Parity: tools/link-measurement-timer-witness.sh.
+
+## Link 5.0b4 on the device budget (2026-12-23)
+
+- Link task stack: 5.0b4 overflowed 6144 B (the 3.x size) under run() in QEMU; default 8192 (Kconfig LINK_ESP_TASK_STACK). toPayload(PeerState) was a 3200 B frame (operator+ Payload copies); now a view, wire bytes pinned by tools/link-payload-wire-witness.sh. Example high-water 2368 B free; ticker reads it as link_stack_free on 20813 (diag hooks log from the Link task).
+- 5.0b4 isPeerStateFromSource drops a peer state whose mep4/aep4 address != datagram source (diag rx_fail "peer state endpoint is not the sender"). The relay preserves source IP; a Pi state with source != mep4 would now be dropped where 3.x kept it (cfddf6d/4481a5a). Unverified on the mesh.
+- Local toolchain: dockerd in the container; docker run --network host with the proxy env, SSL_CERT_FILE/REQUESTS_CA_BUNDLE=/ca.crt and /root/.ccr/ca-bundle.crt mounted (component registry fails otherwise), image = Dockerfile digest; ticker build ~90-115 s.
+- QEMU (in the IDF image): tools/qemu-link-witness.sh, two -M esp32 nodes on -nic socket,model=open_eth,udp=,localaddr= (not -nic dgram); no strap_mode global (boots to download mode); QEMU UART has no RX timeout interrupt, so uart_set_rx_full_threshold(UART_NUM_0, 1); rm a stale sdkconfig (Kconfig defaults skip it).
+
