@@ -12,6 +12,8 @@
 #include <lwip/netif.h>
 #include "esp_heap_caps.h"
 #include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "wifi_config.h"
 #include "ltmp_request.h"
 #include "phrase_boundary_guard.h"
@@ -203,11 +205,16 @@ static void status_responder_task(void*) {
         auto st = g_link->captureAppSessionState();
         const auto now = g_link->clock().micros();
         const MetroStats ms = metro_stats();
+        // g_link is built once and never destroyed, so its "link" task handle is cached.
+        static TaskHandle_t s_link_task = nullptr;
+        if (s_link_task == nullptr) s_link_task = xTaskGetHandle("link");
+        const unsigned link_stack_free =
+            s_link_task ? (unsigned)uxTaskGetStackHighWaterMark(s_link_task) : 0u;
         const int pot0 = g_live_pot_value[0].load(std::memory_order_relaxed);
         const int pot1 = g_live_pot_value[1].load(std::memory_order_relaxed);
         int len = snprintf(reply, sizeof reply,
             "{\"link\":true,\"peers\":%u,\"bpm\":%.3f,\"playing\":%s,"
-            "\"beat\":%.3f,\"phase\":%.3f,\"quantum\":%.1f,\"ap\":%s,"
+            "\"beat\":%.3f,\"phase\":%.3f,\"quantum\":%.1f,\"ap\":%s,\"link_stack_free\":%u,"
             "\"metro\":{\"fired\":%u,\"late_last_us\":%lld,\"late_worst_us\":%lld,"
             "\"late_mean_us\":%.1f,\"late_rms_us\":%.1f}",
             (unsigned)g_link->numPeers(),
@@ -217,6 +224,7 @@ static void status_responder_task(void*) {
             st.phaseAtTime(now, LINK_QUANTUM),
             (double)LINK_QUANTUM,
             wifi_is_ap_active() ? "true" : "false",
+            link_stack_free,
             (unsigned)ms.fired, (long long)ms.last, (long long)ms.worst, ms.mean, ms.rms);
         if (len < 0) len = 0;
         if (len > (int)sizeof reply) len = (int)sizeof reply;
