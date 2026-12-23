@@ -204,3 +204,31 @@ jobs:
 
       - name: Ticker BSSID pin witness
         run: bash tools/ticker-bssid-pin-witness.sh
+
+  # Two emulated ESP32s (QEMU, OpenCores Ethernet) run components/link-esp/examples/minimal
+  # and must form a Link session, propagate a tempo commit, survive disable/enable and keep
+  # the 24 ppqn clock at the session tempo: the ESP Link platform layer at run time.
+  qemu-link-witness:
+    needs: resolve-idf-image
+    runs-on: ubuntu-24.04
+    container:
+      image: ${{ needs.resolve-idf-image.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: QEMU two-node Link witness
+        shell: bash
+        run: |
+          . /opt/esp/idf/export.sh
+          bash tools/qemu-link-witness.sh
+
+      - name: Upload QEMU logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-link-witness-${{ github.sha }}
+          path: build-qemu-witness/run
+          if-no-files-found: ignore
+          retention-days: 14

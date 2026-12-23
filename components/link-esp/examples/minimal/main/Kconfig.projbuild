@@ -1,0 +1,36 @@
+menu "Link minimal example"
+
+    config LINK_MINIMAL_NET_OPENETH
+        bool "Network: OpenCores Ethernet (QEMU only)"
+        default n
+        select ETH_USE_OPENETH
+        help
+            For the QEMU witness (tools/qemu-link-witness.sh). Real hardware uses
+            Wi-Fi STA.
+
+    config LINK_MINIMAL_WIFI_SSID
+        string "Wi-Fi SSID"
+        default "ticker"
+        depends on !LINK_MINIMAL_NET_OPENETH
+
+    config LINK_MINIMAL_WIFI_PASSWORD
+        string "Wi-Fi password (empty for an open network)"
+        default ""
+        depends on !LINK_MINIMAL_NET_OPENETH
+
+    config LINK_MINIMAL_MIDI_UART
+        bool "Emit MIDI clock on a UART (DIN MIDI, 31250 baud)"
+        default y
+
+    config LINK_MINIMAL_MIDI_UART_NUM
+        int "MIDI UART"
+        default 2 if SOC_UART_HP_NUM > 2
+        default 1
+        depends on LINK_MINIMAL_MIDI_UART
+
+    config LINK_MINIMAL_MIDI_TX_GPIO
+        int "MIDI TX GPIO"
+        default 17
+        depends on LINK_MINIMAL_MIDI_UART
+
+endmenu

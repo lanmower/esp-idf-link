@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Two emulated ESP32s join one Link session (see tools/qemu_link_witness.py).
+# Runs inside the ESP-IDF image (CI job qemu-link-witness, or locally:
+#   docker run --rm -v "$PWD":/project -w /project <IDF image> bash tools/qemu-link-witness.sh).
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+root="$(cd "$here/.." && pwd)"
+example="$root/components/link-esp/examples/minimal"
+out="${QEMU_LINK_WITNESS_OUT:-$root/build-qemu-witness}"
+
+if ! command -v idf.py >/dev/null 2>&1; then
+  . /opt/esp/idf/export.sh >/dev/null
+fi
+
+build="$out/build"
+mkdir -p "$out"
+# Always configure from the checked-in defaults, never a stale sdkconfig.
+rm -f "$out/sdkconfig"
+idf.py -C "$example" -B "$build" \
+  -D SDKCONFIG="$out/sdkconfig" \
+  -D SDKCONFIG_DEFAULTS="$example/sdkconfig.defaults;$example/sdkconfig.qemu" \
+  build > "$out/build.log" 2>&1 || { tail -40 "$out/build.log"; exit 1; }
+
+(cd "$build" && python -m esptool --chip esp32 merge-bin --output "$out/flash.bin" \
+  --pad-to-size 4MB @flash_args > /dev/null)
+python - "$out/efuse.bin" <<'PY'
+import os, sys
+sys.path.insert(0, os.path.join(os.environ["IDF_PATH"], "tools"))
+from idf_py_actions.qemu_ext import QEMU_TARGETS
+open(sys.argv[1], "wb").write(QEMU_TARGETS["esp32"].default_efuse)
+PY
+
+python "$here/qemu_link_witness.py" "$out/flash.bin" "$out/efuse.bin" "$out/run"
