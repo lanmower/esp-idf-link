@@ -7,6 +7,7 @@ dependencies.lock
 components/*
 !components/link-esp/
 !components/asio_patch/
+!components/link-c/
 
 .devcontainer/
 .claude/
