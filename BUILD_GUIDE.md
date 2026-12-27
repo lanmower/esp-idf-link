@@ -106,7 +106,7 @@ docker run --rm \
 - `main/input_handler.cpp` - Touch pad and pot events
 - `main/io_helpers.cpp` - Hardware I/O utilities (ADC, touch, buzzer)
 - `main/wifi_config.cpp` - WiFi mesh AP/STA host election and Link multicast relay
-- `main/synth_*.cpp` - Synthesizer drivers -- not listed in `main/CMakeLists.txt` SRCS, so not compiled today
+- `main/synth_*.cpp` - MiniNova and microKORG drivers, never instantiated -- not listed in `main/CMakeLists.txt` SRCS, so not compiled today
 
 ### Docker Configuration
 - `Dockerfile` - Builds image using Espressif official ESP-IDF image
