@@ -93,6 +93,13 @@ static_assert(LINK_QUANTUM == METRONOME_ACCENT_CYCLE_BEATS,
 
 #define MIDI_CLOCK_RESYNC_THRESHOLD 24
 
+#ifdef CONFIG_TICKER_LOG_TASKS_BELOW_LINK
+constexpr UBaseType_t kLogTaskPriority = 1;
+static_assert(kLogTaskPriority < CONFIG_LINK_ESP_TASK_PRIORITY, "log tasks must run below the Link task");
+#else
+constexpr UBaseType_t kLogTaskPriority = 2;
+#endif
+
 enum SynthType { SYNTH_MININOVA, SYNTH_MICROKORG };
 extern SynthType g_synth_type;
 

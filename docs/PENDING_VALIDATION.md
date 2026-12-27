@@ -54,3 +54,13 @@ Phase A / ticker-bssid-pin-join:
 - build/link-idf-example.bin | CI build from the pushed SHA | witness: gh run view <build-run-id>
 - two boards on one mesh | shared Link peer, serial lines show the joined or hosted BSSID | witness: console Link diag peers=1 on both boards with BSSID lines
 
+## Default-off options that only a device can prove
+
+Each is a Kconfig option in `main/Kconfig.projbuild`, off in the committed images. CI builds each one alone
+and uploads it as `ticker-firmware-<sha>-<OPTION>`.
+
+- `TICKER_NO_TEARDOWN_ROLE_SWITCH`: the plan and pass criteria are in `docs/netif-redesign-plan.md`.
+- `TICKER_LOG_TASKS_BELOW_LINK`: `log_drain` and `link_diag` run at priority 1 instead of 2, below the Link
+  task. Decide it with `tools/midi-f8-capture.py` and `tools/link-phase-probe.py --no-midi` over the same
+  60 s at 174 BPM, analysed by `tools/link-phase-analyse.py`, at least 8 runs per image. Keep it only if the
+  option image locks in clearly more runs than the committed image measured in the same window.
