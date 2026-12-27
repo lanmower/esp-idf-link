@@ -110,7 +110,7 @@ docker run --rm \
 - `main/network_midi.cpp` - HTTP server for MIDI uploads
 - `main/wifi_config.cpp` - WiFi mesh AP/STA host election and Link multicast relay
 - `main/effect_*.cpp` - Audio effects (arp, filter, sidechain, handler) -- not listed in `main/CMakeLists.txt` SRCS, so not compiled today
-- `main/synth_*.cpp` - Synthesizer implementations
+- `main/synth_*.cpp` - MiniNova and microKORG drivers, never instantiated -- not listed in `main/CMakeLists.txt` SRCS, so not compiled today
 
 ### Docker Configuration
 - `Dockerfile` - Builds image using Espressif official ESP-IDF image
