@@ -102,12 +102,13 @@ MIDI emission: one path, no per-device clock code; bytes are constants in main.h
 
 Anti-drift invariants (ca8f04b): a 24 ppqn slave can't drift in *tempo* (one 24th per F8), only lose *position*; DIN recovery = SPP/Start. Four link_sync.cpp holes fixed: (1) schedule_next_event() re-anchors s_next_pulse both ways (only "behind" was caught, so a backward forceBeatAtTime left it ahead and timeAtBeat()'s future deadline stalled the clock); (2) LTMP phase must RE-ARM (clear s_next_pulse_valid, set s_pending_realign, schedule_next_event()) — since 112e107 tempo-only shape re-arms too; (3) s_pending_realign set whenever the clock becomes enabled, not only 0->1 peer edge (the force_start path streamed F8, never SPP/Start); (4) link_sync_send_boot_panic() (Stop + CC123 x16) once at boot before Link exists.
 Keep SPP at EVERY phrase boundary then Start/Continue (SPP-before-Start mandatory). Bass loop at most 8 beats (2 bars, 32 steps); MIDI phrase 64 beats -> coincide every 8th loop (old "64-bar/256-beat bass phrase, every 4th MIDI phrase" is obsolete). MIDI bulk pacing (main/midi_bulk_queue.h, MIDI_BULK_PACE_TICKS=2): NRPN/CC drains one byte per 500 us into the 256 B ring, so F8 (direct, link_sync.cpp send_midi_bytes) waits <=1 byte (320 us). FA/FB/FC/F2 stay ordered behind bulk (SPP-before-Start). Witness: tools/midi-bulk-queue-witness.sh.
+F8 leaves early by the lead, so two transport traps: a re-anchor inside the lead window re-selected the pulse just sent (two F8 ~260 us apart) -> MIDI_CLOCK_REPEAT_GUARD_US; a boundary found after its F8 put FA/FB one pulse late -> while s_pending_realign, detect it MIDI_TRANSPORT_LEAD_US ahead (8 ms, max 3/4 pulse) on a monotonic time. Witness: tools/device-sim-witness.sh runs the real link_sync/bass/state_machine/io_helpers on tools/devsim stubs with random pads, pots, peers, LTMP and stalls.
 
 ### MIDI DIN compatibility
 
 - send_midi_nrpn = CC99, CC98, CC6, CC38=0, CC101=127, CC100=127; null reset (CC101/100=127) mandatory — later CC6 is misread as NRPN data on MicroKorg/Micron/RC-505 without it.
 - UART uart_driver_install(MIDI_UART, MIDI_UART_RX_BUFFER_BYTES 512, MIDI_UART_TX_BUFFER_BYTES 256, 0, NULL, 0): TX 256 not 0, else a 12-NRPN burst (108 B, setSidechainPattern) blocks the main loop ~35 ms; MIDI_NRPN_BYTE_COUNT=18, assert MIDI_LONGEST_BACK_TO_BACK_NRPN_RUN=7, MIDI_DIN_BAUD_RATE=31250 (320 us/B).
-- No per-target compatibility table exists in link_sync.cpp — CLAUDE.md's pointer is dangling (41e313a, re-verified 2026-11-05); KO2/RC-505/MicroKorg facts survive only as the NRPN reset rule and the note-off velocity caveat.
+- KO2/RC-505/MicroKorg facts survive only as the NRPN reset rule and the note-off velocity caveat (no per-target table exists).
 
 ## Observing the running mesh
 
@@ -128,7 +129,7 @@ Witnesses run in CI host-witness (build.yml): phrase-predictability-witness.sh/.
 
 ## Bass sequencer residue (readme.md has the pad table and operation)
 
-main/bass_engine.cpp 12 ticks/sixteenth (48/beat) on Link beat. A recorded loop window reverted at the very turnaround it should apply (loop never shortened), hence LIVE read. Fill copies no rhythm (unheld steps follow it); fill/unfill taps don't start the sequencer. Touch expiry kTouchHoldUs=250000 on the input clock; a released touch's last value is the fallback FOREVER, across all passes. Two/three pads held: both dial settings record for the whole tap.
+main/bass_engine.cpp 12 ticks/sixteenth (48/beat) on Link beat. A recorded loop window reverted at the very turnaround it should apply (loop never shortened), hence LIVE read. Fill copies no rhythm (unheld steps follow it); fill/unfill taps don't start the sequencer (start waits for release or 40 ms with one pad; pads landing further apart still start it). A backward beat step of up to 2 ticks holds (Link clock correction), more resynchronises. Touch expiry kTouchHoldUs=250000 on the input clock; a released touch's last value is the fallback FOREVER, across all passes. Two/three pads held: both dial settings record for the whole tap.
 
 ## Wi-Fi station limit
 

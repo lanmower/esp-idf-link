@@ -507,7 +507,9 @@ void update_input_state(InputEvent& event)
             last_pot_values[i] = pot_value;
             int scaled_value = pot_adc_to_midi(pot_value, ADC_RAW_MAX, MIDI_VALUE_MAX);
             int delta = scaled_value - static_cast<int>(last_smoothed_pot_values[i]);
-            if (abs(delta) > MIDI_CC_THRESHOLD) {
+            const bool reachedEnd = delta != 0 && (scaled_value == 0 || scaled_value == MIDI_VALUE_MAX);
+            const bool moved = abs(delta) > MIDI_CC_THRESHOLD || reachedEnd;
+            if (moved) {
                 event.pot_delta[i] = delta;
                 last_smoothed_pot_values[i] = scaled_value;
                 if (++adc_log_counter % 20 == 0) {
@@ -519,7 +521,7 @@ void update_input_state(InputEvent& event)
             }
             event.pot_value[i] = scaled_value;
             g_live_pot_value[i].store(scaled_value, std::memory_order_relaxed);
-            event.pot_moved[i] = (abs(delta) > MIDI_CC_THRESHOLD);
+            event.pot_moved[i] = moved;
         }
     }
 }

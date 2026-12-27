@@ -185,6 +185,34 @@ static void checkResetAllSeedState() {
     }
 }
 
+static void checkSmallBackwardStepHolds() {
+    g_state.m_bpm = 145.0;
+    g_state.m_beat0 = 0.0;
+    BassEngine e;
+    e.selectSingle(0);
+    g_out.clear();
+    const int64_t end = runBars(e, 0, 1);
+    int sweeps = 0;
+    int noteOns = 0;
+    for (int64_t t = end; t <= end + kBarUs; t += kStepUs) {
+        e.process(g_state, std::chrono::microseconds(t), static_cast<uint64_t>(t));
+        const size_t from = g_out.size();
+        g_state.m_beat0 = -1.0 / 48.0;
+        e.process(g_state, std::chrono::microseconds(t), static_cast<uint64_t>(t));
+        g_state.m_beat0 = 0.0;
+        e.process(g_state, std::chrono::microseconds(t), static_cast<uint64_t>(t));
+        if (hasCc(from, 123)) sweeps++;
+        noteOns += countNoteOn(from);
+    }
+    CHECK("a one-tick backward Link correction sends no All Notes Off", sweeps == 0);
+    CHECK("a one-tick backward Link correction replays no note", noteOns == 0);
+    const size_t before = g_out.size();
+    g_state.m_beat0 = -4.0;
+    e.process(g_state, std::chrono::microseconds(end + kBarUs), static_cast<uint64_t>(end + kBarUs));
+    CHECK("a large backward jump still resynchronises", hasCc(before, 123));
+    g_state.m_beat0 = 0.0;
+}
+
 static void checkSidechainMidiValue() {
     g_state.m_bpm = 145.0;
     BassEngine boot;
@@ -214,6 +242,7 @@ int main() {
     checkDropOutIsSilent();
     checkDoubleRoutesDials();
     checkResetAllSeedState();
+    checkSmallBackwardStepHolds();
     std::printf("bass loop witness: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

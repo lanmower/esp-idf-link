@@ -10,9 +10,10 @@ class BassEngine {
 public:
     BassEngine();
 
-    void selectSingle(int pad);
+    void selectSingle(int pad, bool startPlaying = true);
 
-    void setDoubleHeld(int pad);
+    void setDoubleHeld(int pad, bool startPlaying = true);
+    void start() { m_active = true; }
     int  doubleHeld() const { return m_doubleHeld; }
     int  activeSingle() const { return m_activeSingle; }
 
@@ -59,6 +60,7 @@ private:
     };
 
     static constexpr int64_t kMaxCatchUpTicks = 48;
+    static constexpr int64_t kBackJitterTicks = 2;
     static constexpr uint64_t kTouchHoldUs    = 250000;
     static constexpr int     kLfoEveryTicks   = 3;
     static constexpr int     kRootNoteA1      = 33;
