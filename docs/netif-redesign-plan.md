@@ -174,3 +174,19 @@ with the ESP associated and the AP started at least 60 s earlier. Without that, 
 
 **Procedure.** Push, CI builds the three `.bin`, and the 420 agent gives the flash go-ahead after the MAC
 check. P0 soak (30 min), then one 100 s outage on a 420-agreed second. Rollback is unchanged (`227125e`).
+
+## 11. Building the candidate without a source edit
+
+`WIFI_NO_TEARDOWN_ROLE_SWITCH` now follows the Kconfig option `TICKER_NO_TEARDOWN_ROLE_SWITCH` (off by
+default, `main/Kconfig.projbuild`), so the candidate image needs no commit. CI builds it on every push and
+uploads it as the artifact `ticker-firmware-<sha>-TICKER_NO_TEARDOWN_ROLE_SWITCH`; it is never committed to
+`build/`. The `role:` and `ap cfg:` lines of section 4 are in the source, inside the flag.
+
+P6 is measured with `tools/mesh-telemetry-sampler.py`, which sends on a timer, gives each reply 2 s, reports
+the miss count and the RTT spread, and judges the telemetry part of P0:
+
+```
+python3 tools/mesh-telemetry-sampler.py --host <pi-ip> --seconds 1800 --out p0.jsonl
+```
+
+`peerloss` and panic lines are still judged from the ESP console. The criteria of section 5 are unchanged.

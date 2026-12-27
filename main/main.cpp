@@ -78,7 +78,7 @@ static void log_drain_task_run(void*) {
 }
 
 static void log_async_init() {
-    xTaskCreate(log_drain_task_run, "log_drain", 3072, nullptr, 2, &s_log_drain_task);
+    xTaskCreate(log_drain_task_run, "log_drain", 3072, nullptr, kLogTaskPriority, &s_log_drain_task);
     esp_log_set_vprintf(async_log_vprintf);
 }
 
