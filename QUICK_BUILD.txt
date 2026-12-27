@@ -42,9 +42,6 @@ FLASH WITHOUT A LOCAL BUILD (no Docker needed):
   to the branch. A clean clone carries flashable images already:
     node flash-ticker.js COM3
 
-  The SPIFFS image holding the MIDI files is separate -- flash_midi_data.sh builds
-  it from ./data and writes it at 0x317000.
-
 CLEAN BUILD:
   bash build.sh clean
 

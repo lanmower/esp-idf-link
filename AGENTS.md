@@ -47,7 +47,7 @@ ESP32 SoftAP won't carry Link multicast host<->stations, hence link_multicast_re
 ## Clock is hardware-scheduled, never tick-emitted
 
 Click + 24 ppqn come from an esp_timer one-shot armed to SessionState::timeAtBeat() of the NEXT pulse, never the 4 kHz gptimer tick (LINK_TICK_PERIOD 250 us). Inputs sampled every 8 ticks (2 ms); note step every tick. The scheduler skips past due pulses (cap MAX_CATCHUP_PULSES_PER_SCHEDULE=1024) and arms a strictly future deadline; schedule_next_event() re-anchors both ways. BassEngine (main/bass_engine.cpp): 48 ticks/beat; a stall past kMaxCatchUpTicks=48 calls allNotesOff() and resynchronises without catching up.
-sdkconfig.defaults load-bearing: CONFIG_LWIP_MAX_SOCKETS=16 (max; default 10 exhausted by relay/LCLK/TTMP/tempo listener/discovery forward/4 HTTP -> EMFILE -> no discovery); CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=64 (ENOMEM = pool drained OR mailbox full); CONFIG_LWIP_UDP_RECVMBOX_SIZE=64 (was 6), CONFIG_LWIP_STATS=y (mem.err/link.drop/link.memerr), CONFIG_ESP32_WIFI_DYNAMIC_TX_BUFFER_NUM=128 (f09e91c).
+sdkconfig.defaults load-bearing: CONFIG_LWIP_MAX_SOCKETS=16 (max; default 10 exhausted by relay/LCLK/TTMP/tempo listener/discovery forward -> EMFILE -> no discovery); CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=64 (ENOMEM = pool drained OR mailbox full); CONFIG_LWIP_UDP_RECVMBOX_SIZE=64 (was 6), CONFIG_LWIP_STATS=y (mem.err/link.drop/link.memerr), CONFIG_ESP32_WIFI_DYNAMIC_TX_BUFFER_NUM=128 (f09e91c).
 
 ## Phrase boundary and SPP arithmetic (2026-11-05)
 
@@ -60,12 +60,12 @@ PHRASE_BEATS 64.0 (16 bars), LINK_QUANTUM 16.0, 4 SPP units/beat, SPP mask 0x3FF
 BUILT table (0x20000 with partitions_large.csv; parse the binary: 32-byte entries, LE magic
 0x50AA, type(1) subtype(1) offset(4) size(4) label(16), app type == 0). App offset DERIVED,
 never hardcoded (31a6b99); never parse partitions_large.csv (every offset but nvs's blank).
-- esptool 5.x: write-flash hyphenated; --verify dropped (it always verifies). SPIFFS
-storage flashes separately: flash_midi_data.sh builds a 0x19000 image from ./data at
-0x317000 (nvs 0x011000, phy_init 0x017000, app0 0x020000, app1 0x1A0000, storage 0x317000).
+- esptool 5.x: write-flash hyphenated; --verify dropped (it always verifies). Offsets:
+nvs 0x011000, phy_init 0x017000, app0 0x020000, app1 0x1A0000, storage 0x317000 (100K,
+unused: nothing mounts or writes it; kept so no offset changes; boards may still hold old clips).
 - Flash (Linux): sudo python3 -m esptool --chip esp32 --port /dev/ttyUSB0 --baud 460800 --before default-reset --after hard-reset write-flash --flash-mode dio 0x1000 bootloader.bin 0x8000 partition-table.bin 0x20000 app.bin, bins from a CI bin commit (git show <sha>:build/...). Check 'Hash of data verified' and the 'MAC:' line; the attached unit changes. Install: sudo pip install --break-system-packages esptool (python 3.14, PEP 668).
 
-Build shape: not in build — effect_arp.cpp, effect_filter.cpp, effect_handler.cpp, effect_sidechain.cpp, midi_file.cpp (no .cpp is #included). bass_engine/control_model must stay host-compilable (own headers + <algorithm> <cmath> <cstring>, no ESP-IDF; MinGW needs -D_USE_MATH_DEFINES); tools/bass_loop_witness.cpp extends via tools/hoststub/. .gitattributes pins EOL (7e8dacd: lf shell/py/cmake/csv/sdkconfig/Dockerfile, crlf *.bat *.cmd, binary *.bin *.elf *.mid); CRLF shell script dies in Linux CI. CI host-witness runs tools/control-model-witness.sh, tools/bass-loop-witness.sh. No local ESP-IDF needed — GitHub Actions is the toolchain: push -> build ~3-5 min -> green main commits three .bin -> git pull -> flash ~25 s -> console/telemetry, ~6 min/edit; never defer a change for want of a local toolchain; CI publishes no ELF (panic backtraces can't be symbolised).
+Build shape: not in build — synth_mininova.cpp, synth_microkorg.cpp (no .cpp is #included). bass_engine/control_model must stay host-compilable (own headers + <algorithm> <cmath> <cstring>, no ESP-IDF; MinGW needs -D_USE_MATH_DEFINES); tools/bass_loop_witness.cpp extends via tools/hoststub/. .gitattributes pins EOL (7e8dacd: lf shell/py/cmake/csv/sdkconfig/Dockerfile, crlf *.bat *.cmd, binary *.bin *.elf); CRLF shell script dies in Linux CI. CI host-witness runs tools/control-model-witness.sh, tools/bass-loop-witness.sh. No local ESP-IDF needed — GitHub Actions is the toolchain: push -> build ~3-5 min -> green main commits three .bin -> git pull -> flash ~25 s -> console/telemetry, ~6 min/edit; never defer a change for want of a local toolchain; CI publishes no ELF (panic backtraces can't be symbolised).
 
 CI autobump hazard: build.yml commits the three .bin files — records the sha built,
 git reset --hard FETCH_HEAD, restores the .bin files, commits with a 3-path pathspec, up to 5 attempts
@@ -108,7 +108,6 @@ Keep SPP at EVERY phrase boundary then Start/Continue (SPP-before-Start mandator
 - send_midi_nrpn = CC99, CC98, CC6, CC38=0, CC101=127, CC100=127; null reset (CC101/100=127) mandatory — later CC6 is misread as NRPN data on MicroKorg/Micron/RC-505 without it.
 - UART uart_driver_install(MIDI_UART, MIDI_UART_RX_BUFFER_BYTES 512, MIDI_UART_TX_BUFFER_BYTES 256, 0, NULL, 0): TX 256 not 0, else a 12-NRPN burst (108 B, setSidechainPattern) blocks the main loop ~35 ms; MIDI_NRPN_BYTE_COUNT=18, assert MIDI_LONGEST_BACK_TO_BACK_NRPN_RUN=7, MIDI_DIN_BAUD_RATE=31250 (320 us/B).
 - No per-target compatibility table exists in link_sync.cpp — CLAUDE.md's pointer is dangling (41e313a, re-verified 2026-11-05); KO2/RC-505/MicroKorg facts survive only as the NRPN reset rule and the note-off velocity caveat.
-- MIDI file player syncToBpm false (beatAtTime() is tempo-independent); enabling it double-scaled playbackRate, corrupted endBeatAbsolute on tempo change, stuck notes. At loop boundary sendAllNotesOff() + activeNotes.clear() replaces remapping note end times.
 
 ## Observing the running mesh
 
@@ -131,9 +130,9 @@ Witnesses run in CI host-witness (build.yml): phrase-predictability-witness.sh/.
 
 main/bass_engine.cpp 12 ticks/sixteenth (48/beat) on Link beat. A recorded loop window reverted at the very turnaround it should apply (loop never shortened), hence LIVE read. Fill copies no rhythm (unheld steps follow it); fill/unfill taps don't start the sequencer. Touch expiry kTouchHoldUs=250000 on the input clock; a released touch's last value is the fallback FOREVER, across all passes. Two/three pads held: both dial settings record for the whole tap.
 
-## HTTP clip server (8080) and SPIFFS
+## Wi-Fi station limit
 
-main/network_midi.cpp IS in build: network_midi_init() starts esp_http_server on 8080; POST /upload/* -> /spiffs/loops/<name>, GET /info -> {"device_ip":...}, POST /clear deletes *.mid. Invisible at call sites: 4 sockets of 16; SoftAP 8 stations (cfg.ap.max_connection=8 = MAX_AP_STA_IPS), also the forwarder's unicast limit — a 9th associates but gets no Link traffic; WIFI_PS_NONE, don't re-enable. SPIFFS IS mounted (9568578): mount_clip_storage() first, format_if_mount_failed=false. Contract 503 unmounted / 413 over total-used / 400 bad name / 500 incomplete; wildcard one segment re-checked (is_single_clip_name) so / and .. can't escape; /info re-reads IP. esp_http_server matches URIs literally unless uri_match_fn = httpd_uri_match_wildcard (without it every /upload/<name> was 404).
+SoftAP 8 stations (cfg.ap.max_connection=8 = MAX_AP_STA_IPS), also the forwarder's unicast limit — a 9th associates but gets no Link traffic; WIFI_PS_NONE, don't re-enable. No HTTP server and no filesystem: inbound control is Link plus UDP.
 
 ## Wiring
 
@@ -152,21 +151,18 @@ GPIO from main/main.h — a pin can't be expressed by reading the macro.
 |MIDI UART2 TX / RX|MIDI_TX_PIN / MIDI_RX_PIN|17 / 16|
 
 Touch pads use the legacy driver/touch_pad.h API (IDF also ships touch_sensor); a pad reads LOW
-when touched; ARP read first (lowest press latency). Pots: raw ADC 0-4095 -> MIDI 0-127; player
-pot1 = note length (0..2), pot2 = velocity (0..1).
+when touched; ARP read first (lowest press latency). Pots: raw ADC 0-4095 -> MIDI 0-127.
 
 ## Constants whose constraint is invisible in the code
 
-- E-Slew must stay derivable from sheer, anchored at 104: reset sets sheer 0, so a derivation not returning 104 at sheer 0 overwrites what setSidechainPattern() just sent..
-- Gate wet/dry = depth, not 127 - depth (gateWetDryForDepth()): MiniNova CC 91 is wetness, 127 = full Gator (Manual v1.01).
-- kScales[3] = {0,3,5,7,10,3,5}, kScaleLens[3]==5: trailing {3,5} is padding to match neighbours; don't fix.
-- kProgs rows are scale-degree indices, not semitones/notes (c0fc974): {0,5,3,6} i-VI-iv-VII, {0,6,5,6} i-VII-VI-VII, {0,3,6,2} i-iv-VII-III, {0,5,6,4} i-VI-VII-V, {0,2,6,3} i-III-VII-iv, {0,0,5,6} pedal.
+- E-Slew (gateESlewForSheer(), synth_mininova.h) is anchored at 104 = kGateESlewDefault, so sheer 0 matches what setSidechainPattern() sends.
+- Gate wet/dry = depth, not 127 - depth: MiniNova CC 91 is wetness, 127 = full Gator (Manual v1.01).
 - main.h asserts LINK_QUANTUM == METRONOME_ACCENT_CYCLE_BEATS: click accent cycle IS quantum — changing one alone breaks build.
 
 ## Synth CC/NRPN facts not derivable from the code
 
 - MicroKorg: LFO2 shape CC 75 (kCcLfo2Shape); delay sync CC 13 (kCcDelaySync), 0=off, 1..32.
-- MiniNova: LFO2_SYNC_ENABLE NRPN (MSB 1, LSB 40) is an unconfirmed assumption; deactivateFilter() deliberately omits filter bypass (NRPN 0/60 value 0). Chart main/nrpn_chart.txt (3d42c32); main/lfo_constants.h only NRPN 0/86.
+- MiniNova: LFO2_SYNC_ENABLE NRPN (MSB 1, LSB 40) is an unconfirmed assumption; deactivateFilter() deliberately omits filter bypass (NRPN 0/60 value 0). Chart main/nrpn_chart.txt (3d42c32).
 - SynthInterface contracts live only in implementations: activateDelay()/activateReverb() = Delay 1/Reverb 1 in FX Slot 1; setFxSlot1Level() CC 91; activateFilter() implicitly LP24; LFO methods assume LFO2 -> Filter1 Freq via Mod Matrix Slot 1.
 - LFO depth bipolar -64..+63 -> 0..127, 64 = zero (unpatchLfoFromFilter() writes 64; two = 64 defaults cutoff/patch depth must stay). Note-off velocity 0 default in all three headers — note-on velocity sticks notes on RC-505 MK2/KO2.
 

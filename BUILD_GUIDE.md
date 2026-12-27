@@ -92,8 +92,7 @@ docker run --rm \
 ├── docker-compose.yml      # Docker Compose configuration (hangs on WSL2 -- see Troubleshooting)
 ├── CMakeLists.txt          # Main project CMake config
 ├── setup.sh                # Docker image build script
-├── build.sh                # Build script
-└── data/                   # SPIFFS filesystem data
+└── build.sh                # Build script
 ```
 
 ## Key Files
@@ -101,11 +100,8 @@ docker run --rm \
 ### Main Application Files
 - `main/main.cpp` - Main entry point
 - `main/io_helpers.cpp` - Hardware I/O utilities (ADC, touch, buzzer)
-- `main/midi_file.cpp` - MIDI file loading -- not listed in `main/CMakeLists.txt` SRCS, so not compiled today
-- `main/network_midi.cpp` - HTTP server for MIDI uploads
 - `main/wifi_config.cpp` - WiFi mesh AP/STA host election and Link multicast relay
-- `main/effect_*.cpp` - Audio effects (arp, filter, sidechain, handler) -- not listed in `main/CMakeLists.txt` SRCS, so not compiled today
-- `main/synth_*.cpp` - Synthesizer implementations
+- `main/synth_*.cpp` - Synthesizer drivers -- not listed in `main/CMakeLists.txt` SRCS, so not compiled today
 
 ### Docker Configuration
 - `Dockerfile` - Builds image using Espressif official ESP-IDF image
@@ -236,9 +232,7 @@ Declared in `main/CMakeLists.txt` as `REQUIRES`:
 - `esp_netif` - Network interface
 - `esp_event` - Event loop
 - `esp_wifi` - WiFi support
-- `esp_http_server` - HTTP server
 - `esp_eth` - Ethernet (listed in `REQUIRES`; no Ethernet code in `main/` today)
-- `spiffs` - SPIFFS filesystem mounted at `/spiffs` (uploaded clips, MIDI files)
 - `driver` - Legacy umbrella driver component, kept alongside the split `esp_driver_*` below
 - `log` - Logging
 - `esp_adc` - ADC conversion
@@ -275,7 +269,6 @@ docker run --rm --device=/dev/ttyUSB0 -v $(pwd):/project -w /project esp-idf-lin
 Expected output on serial monitor:
 - System initialization messages
 - WiFi mesh host-election or station-join attempts
-- SPIFFS filesystem initialization
 - Link sync and MIDI processing ready
 
 ## Build Output Locations
@@ -290,9 +283,8 @@ You do not have to build to get these three. CI builds on every push and, on a g
 images and needs no Docker at all -- `node flash-ticker.js COM3` reads the app offset
 out of the committed partition-table binary rather than hardcoding it.
 
-The SPIFFS image that holds the MIDI files is a separate image, not one of the three:
-`flash_midi_data.sh` builds it from `./data` and writes it at `0x317000`, the `storage`
-partition offset.
+The `storage` partition at `0x317000` is unused: the firmware neither mounts nor writes it.
+It stays in `partitions_large.csv` so that no offset changes.
 
 ## Clean Build
 

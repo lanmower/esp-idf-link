@@ -7,16 +7,12 @@ idf_component_register(SRCS
     "bass_engine.cpp"
     "control_model.cpp"
     "wifi_config.cpp"
-
-    "network_midi.cpp"
     REQUIRES
         nvs_flash
         esp_netif
         esp_event
         esp_wifi
-        esp_http_server
         esp_eth
-        spiffs
         driver
         log
         freertos

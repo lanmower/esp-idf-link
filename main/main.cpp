@@ -5,7 +5,6 @@
 #include "state_machine.h"
 #include "bass_engine.h"
 #include "synth_interface.h"
-#include "network_midi.h"
 #include "wifi_config.h"
 #include "esp_log.h"
 #include <stdarg.h>
@@ -263,7 +262,6 @@ extern "C" void app_main() {
 
     wifi_start_supervisor("ticker");
 
-    network_midi_init();
     xTaskCreatePinnedToCore(tickTask, "tickTask", 10240, nullptr, 24, nullptr, 1);
     ESP_LOGI(TAG, "app_main done, tickTask running");
 }

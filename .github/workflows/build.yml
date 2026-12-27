@@ -249,9 +249,6 @@ jobs:
       - name: WiFi lifecycle witness
         run: bash tools/wifi-lifecycle-witness.sh
 
-      - name: Network MIDI witness
-        run: bash tools/network-midi-witness.sh
-
       - name: No-teardown flag reachability
         run: python3 tools/flag_reachability.py main/wifi_config.cpp
 

@@ -27,7 +27,6 @@
 
 #include <ableton/Link.hpp>
 
-#include "arp_constants.h"
 #include "synth_interface.h"
 #include "types.h"
 

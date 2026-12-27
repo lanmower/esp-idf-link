@@ -53,10 +53,9 @@ clone therefore carries flashable images and needs no Docker at all --
 `node flash-ticker.js` reads the app offset out of the committed
 partition-table binary rather than hardcoding it.
 
-The SPIFFS image that holds the MIDI files is separate: `flash_midi_data.sh`
-builds it from `./data` and writes it at `0x317000`. Offsets come from the built
-partition table (`flash.sh` derives the app offset with `app_offset()`);
-`partitions_large.csv` leaves every offset blank except `nvs`.
+Offsets come from the built partition table (`flash.sh` derives the app offset
+with `app_offset()`); `partitions_large.csv` leaves every offset blank except
+`nvs`. Its `storage` partition (`0x317000`) is unused.
 
 See [BUILD_GUIDE.md](BUILD_GUIDE.md) for detailed build instructions and [QUICK_BUILD.txt](QUICK_BUILD.txt) for quick reference.
 

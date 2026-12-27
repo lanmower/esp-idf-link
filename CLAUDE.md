@@ -42,9 +42,6 @@ transport stop / peer loss. See the per-target compatibility table at the top of
 ## Note-Off Velocity
 Always send velocity 0 for note-off. Passing note-on velocity in note-off byte causes stuck notes on RC-505 MK2 and KO2.
 
-## MIDI File Player Loop Sync
-`syncToBpm` is disabled (`false`). Link's `beatAtTime()` already provides tempo-independent beats -- enabling `syncToBpm` caused double-scaling of `playbackRate` which corrupted `endBeatAbsolute` on any tempo change, leaving notes permanently stuck. At loop boundary, `sendAllNotesOff()` + `activeNotes.clear()` fires instead of remapping note end times.
-
 ## UART TX Buffer
 `uart_driver_install` uses 256-byte TX ring buffer (not 0). Without it, burst NRPN sends (e.g. `setSidechainPattern` with 12 NRPNs = 108 bytes) would block the FreeRTOS main loop for ~35ms.
 
