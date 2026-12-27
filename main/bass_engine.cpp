@@ -90,15 +90,15 @@ int BassEngine::settingFor(int dial) const {
     return ctl::controlIndex(false, m_activeSingle, dial);
 }
 
-void BassEngine::selectSingle(int pad) {
+void BassEngine::selectSingle(int pad, bool startPlaying) {
     if (pad < 0 || pad >= ctl::kPadCount) return;
     m_activeSingle = pad;
-    m_active = true;
+    if (startPlaying) start();
 }
 
-void BassEngine::setDoubleHeld(int pad) {
+void BassEngine::setDoubleHeld(int pad, bool startPlaying) {
     m_doubleHeld = (pad >= 0 && pad < ctl::kPadCount) ? pad : -1;
-    if (m_doubleHeld >= 0) m_active = true;
+    if (m_doubleHeld >= 0 && startPlaying) start();
 }
 
 void BassEngine::setDial(int dial, float v01, uint64_t nowUs) {
@@ -159,6 +159,8 @@ void BassEngine::process(const ableton::Link::SessionState& state,
         return;
     }
     const int64_t now = static_cast<int64_t>(std::floor(beat * static_cast<double>(kTicksPerBeat)));
+
+    if (m_lastTick >= 0 && now < m_lastTick && m_lastTick - now <= kBackJitterTicks) return;
 
     if (m_lastTick < 0 || now < m_lastTick || now - m_lastTick > kMaxCatchUpTicks) {
         allNotesOff();

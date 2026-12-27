@@ -12,6 +12,8 @@ static uint64_t s_tap_stamp_us[NUM_TOUCH_PADS]   = {0, 0, 0, 0};
 static bool     s_tap_pending[NUM_TOUCH_PADS]    = {false, false, false, false};
 static bool     s_was_held[NUM_TOUCH_PADS]       = {false, false, false, false};
 static bool     s_double_held_by[NUM_TOUCH_PADS] = {false, false, false, false};
+static bool     s_start_pending = false;
+static uint64_t s_start_pressed_us = 0;
 
 void process_state_event(const InputEvent& event,
                          const ableton::Link::SessionState& link_state,
@@ -60,6 +62,7 @@ void process_state_event(const InputEvent& event,
             s_tap_pending[i] = false;
             s_double_held_by[i] = false;
         }
+        s_start_pending = false;
         g_bassEngine.setDoubleHeld(-1);
         g_bassEngine.process(link_state, link_time, event.timestamp_us);
         return;
@@ -77,15 +80,26 @@ void process_state_event(const InputEvent& event,
                                    (event.timestamp_us - s_tap_stamp_us[i]) <= DOUBLE_TAP_WINDOW_US;
             s_tap_pending[i] = !doubleTap;
             s_tap_stamp_us[i] = event.timestamp_us;
+            s_start_pending = true;
+            s_start_pressed_us = event.timestamp_us;
             if (doubleTap) {
                 s_double_held_by[i] = true;
-                g_bassEngine.setDoubleHeld(i);
+                g_bassEngine.setDoubleHeld(i, false);
             } else {
-                g_bassEngine.selectSingle(i);
+                g_bassEngine.selectSingle(i, false);
             }
         } else if (released && s_double_held_by[i]) {
             s_double_held_by[i] = false;
             if (g_bassEngine.doubleHeld() == i) g_bassEngine.setDoubleHeld(-1);
+        }
+    }
+
+    if (s_start_pending) {
+        if (raw_count >= 2) {
+            s_start_pending = false;
+        } else if (raw_count == 0 || event.timestamp_us - s_start_pressed_us >= TAP_SETTLE_US) {
+            s_start_pending = false;
+            g_bassEngine.start();
         }
     }
 

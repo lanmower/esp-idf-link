@@ -12,7 +12,7 @@ failures = []
 if '#include "link_origin_guard.h"' not in src:
     failures.append("link_sync.cpp does not include link_origin_guard.h")
 start = src.find("void handle_link_sync(")
-end = src.find("QuantumInfo quantumInfo = detectQuantumBoundary(state, time);", start)
+end = src.find("QuantumInfo quantumInfo = detectQuantumBoundary(state, ", start)
 if start < 0 or end < 0:
     failures.append("handle_link_sync or its detectQuantumBoundary call was not found")
     body = ""

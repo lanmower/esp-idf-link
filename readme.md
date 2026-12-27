@@ -82,7 +82,9 @@ and the dial "banks" are gone.
 
 General Operation
 - Single tap a pad: select that pad's two single-tap settings and start the
-  sequencer (`selectSingle` sets `m_active = true`).
+  sequencer. The setting is selected on press; the sequencer starts on release
+  or after 40 ms with only that pad held, so a two- or three-pad fill does not
+  start it.
 - Double-tap a pad and hold: route both pots to that pad's two double-tap
   settings (`setDoubleHeld`); releasing the pad returns the pots to the
   single-tap settings.
