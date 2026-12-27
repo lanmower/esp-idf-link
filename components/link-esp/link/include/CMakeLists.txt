@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.0)
+cmake_minimum_required(VERSION 3.16)
 project(LinkCore)
 
 #   ____
@@ -10,26 +10,27 @@ project(LinkCore)
 
 set(link_core_DIR ${CMAKE_CURRENT_SOURCE_DIR}/ableton/link)
 set(link_core_HEADERS
+  ${link_core_DIR}/ArrangementTimeline.hpp
   ${link_core_DIR}/Beats.hpp
-  ${link_core_DIR}/CircularFifo.hpp
   ${link_core_DIR}/ClientSessionTimelines.hpp
   ${link_core_DIR}/Controller.hpp
+  ${link_core_DIR}/EndpointV4.hpp
+  ${link_core_DIR}/EndpointV6.hpp
   ${link_core_DIR}/Gateway.hpp
   ${link_core_DIR}/GhostXForm.hpp
   ${link_core_DIR}/HostTimeFilter.hpp
-  ${link_core_DIR}/Kalman.hpp
   ${link_core_DIR}/LinearRegression.hpp
   ${link_core_DIR}/Measurement.hpp
-  ${link_core_DIR}/MeasurementEndpointV4.hpp
   ${link_core_DIR}/MeasurementService.hpp
+  ${link_core_DIR}/Median.hpp
   ${link_core_DIR}/NodeId.hpp
   ${link_core_DIR}/NodeState.hpp
   ${link_core_DIR}/PayloadEntries.hpp
-  ${link_core_DIR}/Optional.hpp
   ${link_core_DIR}/Peers.hpp
   ${link_core_DIR}/PeerState.hpp
   ${link_core_DIR}/Phase.hpp
   ${link_core_DIR}/PingResponder.hpp
+  ${link_core_DIR}/SessionController.hpp
   ${link_core_DIR}/SessionId.hpp
   ${link_core_DIR}/SessionState.hpp
   ${link_core_DIR}/Sessions.hpp
@@ -37,6 +38,44 @@ set(link_core_HEADERS
   ${link_core_DIR}/Tempo.hpp
   ${link_core_DIR}/Timeline.hpp
   ${link_core_DIR}/v1/Messages.hpp
+  PARENT_SCOPE
+)
+
+#     _             _ _
+#    / \  _   _  __| (_) ___
+#   / _ \| | | |/ _` | |/ _ \
+#  / ___ \ |_| | (_| | | (_) |
+# /_/   \_\__,_|\__,_|_|\___/
+#
+
+set(link_audio_DIR ${CMAKE_CURRENT_SOURCE_DIR}/ableton/link_audio)
+set(link_audio_HEADERS
+  ${link_audio_DIR}/AudioBuffer.hpp
+  ${link_audio_DIR}/BeatTimeMapping.hpp
+  ${link_audio_DIR}/Buffer.hpp
+  ${link_audio_DIR}/ChannelAnnouncements.hpp
+  ${link_audio_DIR}/ChannelId.hpp
+  ${link_audio_DIR}/Channels.hpp
+  ${link_audio_DIR}/ChannelRequests.hpp
+  ${link_audio_DIR}/Controller.hpp
+  ${link_audio_DIR}/Encoder.hpp
+  ${link_audio_DIR}/Id.hpp
+  ${link_audio_DIR}/MainProcessor.hpp
+  ${link_audio_DIR}/NetworkMetrics.hpp
+  ${link_audio_DIR}/PCMCodec.hpp
+  ${link_audio_DIR}/PeerAnnouncement.hpp
+  ${link_audio_DIR}/PeerGateways.hpp
+  ${link_audio_DIR}/PeerInfo.hpp
+  ${link_audio_DIR}/Queue.hpp
+  ${link_audio_DIR}/Receivers.hpp
+  ${link_audio_DIR}/Resizer.hpp
+  ${link_audio_DIR}/SessionController.hpp
+  ${link_audio_DIR}/Sink.hpp
+  ${link_audio_DIR}/SinkProcessor.hpp
+  ${link_audio_DIR}/Source.hpp
+  ${link_audio_DIR}/SourceProcessor.hpp
+  ${link_audio_DIR}/UdpMessenger.hpp
+  ${link_audio_DIR}/v1/Messages.hpp
   PARENT_SCOPE
 )
 
@@ -49,8 +88,9 @@ set(link_core_HEADERS
 
 set(link_discovery_DIR ${CMAKE_CURRENT_SOURCE_DIR}/ableton/discovery)
 set(link_discovery_HEADERS
+  ${link_discovery_DIR}/AsioTypes.hpp
   ${link_discovery_DIR}/InterfaceScanner.hpp
-  ${link_discovery_DIR}/IpV4Interface.hpp
+  ${link_discovery_DIR}/IpInterface.hpp
   ${link_discovery_DIR}/MessageTypes.hpp
   ${link_discovery_DIR}/NetworkByteStreamSerializable.hpp
   ${link_discovery_DIR}/Payload.hpp
@@ -58,6 +98,7 @@ set(link_discovery_HEADERS
   ${link_discovery_DIR}/PeerGateways.hpp
   ${link_discovery_DIR}/Service.hpp
   ${link_discovery_DIR}/UdpMessenger.hpp
+  ${link_discovery_DIR}/UnicastIpInterface.hpp
   ${link_discovery_DIR}/v1/Messages.hpp
   PARENT_SCOPE
 )
@@ -77,7 +118,6 @@ set(link_platform_HEADERS
   ${link_platform_DIR}/asio/Context.hpp
   ${link_platform_DIR}/asio/LockFreeCallbackDispatcher.hpp
   ${link_platform_DIR}/asio/Socket.hpp
-  ${link_platform_DIR}/asio/Util.hpp
 )
 
 if(ESP_PLATFORM)
@@ -100,16 +140,23 @@ elseif(UNIX)
       ${link_platform_HEADERS}
       ${link_platform_DIR}/darwin/Clock.hpp
       ${link_platform_DIR}/darwin/Darwin.hpp
+      ${link_platform_DIR}/darwin/ThreadFactory.hpp
       ${link_platform_DIR}/stl/Random.hpp
     )
-  elseif(${CMAKE_SYSTEM_NAME} MATCHES "Linux" OR ${CMAKE_SYSTEM_NAME} MATCHES "kFreeBSD" OR ${CMAKE_SYSTEM_NAME} MATCHES "GNU")
+  elseif(CMAKE_SYSTEM_NAME MATCHES "Linux|kFreeBSD|GNU|Android")
     set(link_platform_HEADERS
       ${link_platform_HEADERS}
       ${link_platform_DIR}/linux/Clock.hpp
       ${link_platform_DIR}/linux/Linux.hpp
       ${link_platform_DIR}/stl/Clock.hpp
       ${link_platform_DIR}/stl/Random.hpp
-    )
+      )
+      if(${CMAKE_SYSTEM_NAME} MATCHES "Linux|Android")
+        set(link_platform_HEADERS
+          ${link_platform_HEADERS}
+          ${link_platform_DIR}/linux/ThreadFactory.hpp
+          )
+      endif()
   endif()
 elseif(WIN32)
   set(link_platform_HEADERS
@@ -117,6 +164,7 @@ elseif(WIN32)
     ${link_platform_DIR}/stl/Random.hpp
     ${link_platform_DIR}/windows/Clock.hpp
     ${link_platform_DIR}/windows/ScanIpIfAddrs.hpp
+    ${link_platform_DIR}/windows/ThreadFactory.hpp
     ${link_platform_DIR}/windows/Windows.hpp
   )
 endif()
@@ -134,10 +182,13 @@ set(link_platform_HEADERS
 
 set(link_util_DIR ${CMAKE_CURRENT_SOURCE_DIR}/ableton/util)
 set(link_util_HEADERS
+  ${link_util_DIR}/FloatIntConversion.hpp
   ${link_util_DIR}/Injected.hpp
+  ${link_util_DIR}/Locked.hpp
   ${link_util_DIR}/Log.hpp
   ${link_util_DIR}/SafeAsyncHandler.hpp
   ${link_util_DIR}/SampleTiming.hpp
+  ${link_util_DIR}/TripleBuffer.hpp
   PARENT_SCOPE
 )
 
@@ -154,11 +205,14 @@ set(link_util_HEADERS
 set(link_DIR ${CMAKE_CURRENT_SOURCE_DIR}/ableton)
 set(link_HEADERS
   ${link_core_HEADERS}
+  ${link_audio_HEADERS}
   ${link_discovery_HEADERS}
   ${link_platform_HEADERS}
   ${link_util_HEADERS}
   ${link_DIR}/Link.hpp
   ${link_DIR}/Link.ipp
+  ${link_DIR}/LinkAudio.hpp
+  ${link_DIR}/LinkAudio.ipp
   PARENT_SCOPE
 )
 

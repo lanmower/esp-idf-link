@@ -19,7 +19,7 @@
 
 #pragma once
 
-#include <ableton/platforms/asio/AsioWrapper.hpp>
+#include <ableton/discovery/AsioTypes.hpp>
 #if defined(LINK_PLATFORM_MACOSX)
 #include <ableton/platforms/darwin/Darwin.hpp>
 #elif defined(LINK_PLATFORM_LINUX)
@@ -32,6 +32,8 @@
 
 #include <chrono>
 #include <cstdint>
+#include <iterator>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -85,7 +87,7 @@ struct Deserialize
 // Default size implementation. Works for primitive types.
 
 template <typename T,
-  typename std::enable_if<std::is_fundamental<T>::value>::type* = nullptr>
+          typename std::enable_if<std::is_fundamental<T>::value>::type* = nullptr>
 std::uint32_t sizeInByteStream(T)
 {
   return sizeof(T);
@@ -240,6 +242,25 @@ struct Deserialize<int64_t>
   }
 };
 
+// int16_t in terms of uint16_t
+template <typename It>
+It toNetworkByteStream(int16_t i, It out)
+{
+  return toNetworkByteStream(reinterpret_cast<const uint16_t&>(i), std::move(out));
+}
+
+template <>
+struct Deserialize<int16_t>
+{
+  template <typename It>
+  static std::pair<int16_t, It> fromNetworkByteStream(It begin, It end)
+  {
+    auto result =
+      Deserialize<uint16_t>::fromNetworkByteStream(std::move(begin), std::move(end));
+    return std::make_pair(reinterpret_cast<const int16_t&>(result.first), result.second);
+  }
+};
+
 // bool
 inline std::uint32_t sizeInByteStream(bool)
 {
@@ -274,7 +295,7 @@ template <typename It>
 It toNetworkByteStream(const std::chrono::microseconds micros, It out)
 {
   static_assert(sizeof(int64_t) == sizeof(std::chrono::microseconds::rep),
-    "The size of microseconds::rep must matche the size of int64_t.");
+                "The size of microseconds::rep must match the size of int64_t.");
   return toNetworkByteStream(static_cast<int64_t>(micros.count()), std::move(out));
 }
 
@@ -288,6 +309,41 @@ struct Deserialize<std::chrono::microseconds>
     auto result =
       Deserialize<int64_t>::fromNetworkByteStream(std::move(begin), std::move(end));
     return make_pair(chrono::microseconds{result.first}, result.second);
+  }
+};
+
+// string
+inline std::uint32_t sizeInByteStream(const std::string& str)
+{
+  return sizeof(std::uint32_t) + static_cast<std::uint32_t>(str.size());
+}
+
+template <typename It>
+It toNetworkByteStream(const std::string& str, It out)
+{
+  static_assert(sizeof(std::uint8_t) == sizeof(char),
+                "The size of char must match the size of uint8_t.");
+  out = toNetworkByteStream(static_cast<std::uint32_t>(str.size()), out);
+  return std::copy(str.begin(), str.end(), out);
+}
+
+template <>
+struct Deserialize<std::string>
+{
+  template <typename It>
+  static std::pair<std::string, It> fromNetworkByteStream(It bytesBegin, It bytesEnd)
+  {
+    using ItDiff = typename std::iterator_traits<It>::difference_type;
+
+    const auto result =
+      Deserialize<uint32_t>::fromNetworkByteStream(std::move(bytesBegin), bytesEnd);
+    const auto remaining = std::distance(result.second, bytesEnd);
+    if (remaining < 0 || static_cast<uint64_t>(remaining) < result.first)
+    {
+      throw std::range_error("Parsing string from byte stream failed");
+    }
+    const auto endIt = std::next(result.second, static_cast<ItDiff>(result.first));
+    return std::make_pair(std::string(result.second, endIt), endIt);
   }
 };
 
@@ -319,9 +375,9 @@ It containerToNetworkByteStream(const Container& container, It out)
 
 template <typename T, typename BytesIt, typename InsertIt>
 BytesIt deserializeContainer(BytesIt bytesBegin,
-  const BytesIt bytesEnd,
-  InsertIt contBegin,
-  const std::uint32_t maxElements)
+                             const BytesIt bytesEnd,
+                             InsertIt contBegin,
+                             const std::uint32_t maxElements)
 {
   using namespace std;
   std::uint32_t numElements = 0;
@@ -331,6 +387,10 @@ BytesIt deserializeContainer(BytesIt bytesBegin,
     tie(newVal, bytesBegin) = Deserialize<T>::fromNetworkByteStream(bytesBegin, bytesEnd);
     *contBegin++ = newVal;
     ++numElements;
+  }
+  if (numElements < maxElements)
+  {
+    throw range_error("Not enough bytes to deserialize container");
   }
   return bytesBegin;
 }
@@ -385,15 +445,17 @@ template <typename T, typename Alloc>
 struct Deserialize<std::vector<T, Alloc>>
 {
   template <typename It>
-  static std::pair<std::vector<T, Alloc>, It> fromNetworkByteStream(
-    It bytesBegin, It bytesEnd)
+  static std::pair<std::vector<T, Alloc>, It> fromNetworkByteStream(It bytesBegin,
+                                                                    It bytesEnd)
   {
     using namespace std;
     auto result_size =
       Deserialize<uint32_t>::fromNetworkByteStream(std::move(bytesBegin), bytesEnd);
     vector<T, Alloc> result;
     auto resultIt = detail::deserializeContainer<T>(std::move(result_size.second),
-      std::move(bytesEnd), back_inserter(result), result_size.first);
+                                                    std::move(bytesEnd),
+                                                    back_inserter(result),
+                                                    result_size.first);
     return make_pair(std::move(result), std::move(resultIt));
   }
 };
@@ -438,8 +500,9 @@ template <typename X, typename Y, typename Z, typename It>
 It toNetworkByteStream(const std::tuple<X, Y, Z>& tup, It out)
 {
   return toNetworkByteStream(
-    std::get<2>(tup), toNetworkByteStream(std::get<1>(tup),
-                        toNetworkByteStream(std::get<0>(tup), std::move(out))));
+    std::get<2>(tup),
+    toNetworkByteStream(
+      std::get<1>(tup), toNetworkByteStream(std::get<0>(tup), std::move(out))));
 }
 
 template <typename X, typename Y, typename Z>

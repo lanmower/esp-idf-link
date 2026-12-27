@@ -1,0 +1,12 @@
+# link-c: portable C Ableton Link and MIDI clock (README.md). An ESP-IDF component, or add_subdirectory()
+# from any CMake build.
+if(COMMAND idf_component_register)
+  idf_component_register(SRCS "link_c.c" "link_c_clock.c" INCLUDE_DIRS "include")
+else()
+  cmake_minimum_required(VERSION 3.10)
+  if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    project(link_c C)
+  endif()
+  add_library(link_c STATIC link_c.c link_c_clock.c)
+  target_include_directories(link_c PUBLIC include)
+endif()

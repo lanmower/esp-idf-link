@@ -20,6 +20,7 @@
 #pragma once
 
 #include <ableton/link/GhostXForm.hpp>
+#include <ableton/platforms/esp32/Hooks.hpp>
 #include <ableton/link/PayloadEntries.hpp>
 #include <ableton/link/SessionId.hpp>
 #include <ableton/link/v1/Messages.hpp>
@@ -27,10 +28,6 @@
 #include <ableton/util/SafeAsyncHandler.hpp>
 #include <chrono>
 #include <memory>
-
-extern "C" void wifi_link_ping_rx(unsigned srcip, unsigned srcport, unsigned mtype, unsigned len);
-extern "C" void wifi_link_pong_tx(unsigned ok, unsigned dstip, unsigned dstport);
-extern "C" void wifi_link_pong_fail(const char* what);
 
 namespace ableton
 {
@@ -40,23 +37,21 @@ namespace link
 template <typename Clock, typename IoContext>
 class PingResponder
 {
-  using IoType = util::Injected<IoContext&>;
-  using Socket = typename IoType::type::template Socket<v1::kMaxMessageSize>;
+  using IoType = typename util::Injected<IoContext>::type;
+  using Socket = typename IoType::template Socket<v1::kMaxMessageSize>;
 
 public:
-  PingResponder(asio::ip::address_v4 address,
-    SessionId sessionId,
-    GhostXForm ghostXForm,
-    Clock clock,
-    IoType io)
-    : mIo(io)
-    , mpImpl(std::make_shared<Impl>(std::move(address),
-        std::move(sessionId),
-        std::move(ghostXForm),
-        std::move(clock),
-        std::move(io)))
+  PingResponder(Socket& socket,
+                SessionId sessionId,
+                GhostXForm ghostXForm,
+                Clock clock,
+                util::Injected<IoContext> io)
+    : mpImpl(std::make_shared<Impl>(socket,
+                                    std::move(sessionId),
+                                    std::move(ghostXForm),
+                                    std::move(clock),
+                                    std::move(io)))
   {
-    mpImpl->listen();
   }
 
   PingResponder(const PingResponder&) = delete;
@@ -68,45 +63,39 @@ public:
     mpImpl->mGhostXForm = std::move(xform);
   }
 
-  asio::ip::udp::endpoint endpoint() const
-  {
-    return mpImpl->mSocket.endpoint();
-  }
+  discovery::UdpEndpoint endpoint() const { return mpImpl->mSocket.endpoint(); }
 
-  asio::ip::address address() const
-  {
-    return endpoint().address();
-  }
+  discovery::IpAddress address() const { return endpoint().address(); }
 
-  Socket socket() const
+  Socket socket() const { return mpImpl->mSocket; }
+
+  template <typename It>
+  void operator()(const discovery::UdpEndpoint& from,
+                  const It messageBegin,
+                  const It messageEnd)
   {
-    return mpImpl->mSocket;
+    (*mpImpl)(from, messageBegin, messageEnd);
   }
 
 private:
   struct Impl : std::enable_shared_from_this<Impl>
   {
-    Impl(asio::ip::address_v4 address,
-      SessionId sessionId,
-      GhostXForm ghostXForm,
-      Clock clock,
-      IoType io)
+    Impl(Socket& socket,
+         SessionId sessionId,
+         GhostXForm ghostXForm,
+         Clock clock,
+         util::Injected<IoContext> io)
       : mSessionId(std::move(sessionId))
       , mGhostXForm(std::move(ghostXForm))
       , mClock(std::move(clock))
-      , mLog(channel(io->log(), "gateway@" + address.to_string()))
-      , mSocket(io->template openUnicastSocket<v1::kMaxMessageSize>(address))
+      , mLog(channel(io->log(), "gateway@" + socket.endpoint().address().to_string()))
+      , mSocket(socket)
     {
-    }
-
-    void listen()
-    {
-      mSocket.receive(util::makeAsyncSafe(this->shared_from_this()));
     }
 
     // Operator to handle incoming messages on the interface
     template <typename It>
-    void operator()(const asio::ip::udp::endpoint& from, const It begin, const It end)
+    void operator()(const discovery::UdpEndpoint& from, const It begin, const It end)
     {
       using namespace discovery;
 
@@ -115,9 +104,8 @@ private:
       const auto& header = result.first;
       const auto payloadBegin = result.second;
 
-      wifi_link_ping_rx(from.address().is_v4() ? from.address().to_v4().to_uint() : 0u,
-        from.port(), header.messageType,
-        static_cast<unsigned>(std::distance(begin, end)));
+      LINK_ESP_DIAG_CALL(wifi_link_ping_rx(LINK_ESP_V4(from.address()), from.port(),
+        header.messageType, static_cast<unsigned>(std::distance(begin, end))));
 
       // Check Payload size
       const auto payloadSize = static_cast<std::size_t>(std::distance(payloadBegin, end));
@@ -130,14 +118,12 @@ private:
         try
         {
           reply(std::move(payloadBegin), std::move(end), from);
-          wifi_link_pong_tx(1,
-            from.address().is_v4() ? from.address().to_v4().to_uint() : 0u, from.port());
+          LINK_ESP_DIAG_CALL(wifi_link_pong_tx(1, LINK_ESP_V4(from.address()), from.port()));
         }
         catch (const std::runtime_error& err)
         {
-          wifi_link_pong_tx(0,
-            from.address().is_v4() ? from.address().to_v4().to_uint() : 0u, from.port());
-          wifi_link_pong_fail(err.what());
+          LINK_ESP_DIAG_CALL(wifi_link_pong_tx(0, LINK_ESP_V4(from.address()), from.port()));
+          LINK_ESP_DIAG_CALL(wifi_link_pong_fail(err.what()));
           info(mLog) << " Failed to send pong to " << from << ". Reason: " << err.what();
         }
       }
@@ -145,11 +131,10 @@ private:
       {
         info(mLog) << " Received invalid Message from " << from << ".";
       }
-      listen();
     }
 
     template <typename It>
-    void reply(It begin, It end, const asio::ip::udp::endpoint& to)
+    void reply(It begin, It end, const discovery::UdpEndpoint& to)
     {
       using namespace discovery;
 
@@ -172,11 +157,10 @@ private:
     SessionId mSessionId;
     GhostXForm mGhostXForm;
     Clock mClock;
-    typename IoType::type::Log mLog;
-    Socket mSocket;
+    typename IoType::Log mLog;
+    Socket& mSocket;
   };
 
-  IoType mIo;
   std::shared_ptr<Impl> mpImpl;
 };
 

@@ -19,19 +19,14 @@
 
 #pragma once
 
-#include <ableton/discovery/IpV4Interface.hpp>
+#include <ableton/discovery/AsioTypes.hpp>
+#include <ableton/discovery/IpInterface.hpp>
 #include <ableton/platforms/asio/AsioTimer.hpp>
-#include <ableton/platforms/asio/AsioWrapper.hpp>
 #include <ableton/platforms/asio/Socket.hpp>
+#include <ableton/platforms/esp32/Hooks.hpp>
 #include <ableton/platforms/esp32/LockFreeCallbackDispatcher.hpp>
-#include <driver/gptimer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
-#include <cstdint>
-
-// Global (defined in the application, main/wifi_config.cpp): counts io_service pump
-// iterations so the app can witness whether Link's discovery service is running.
-extern volatile std::uint32_t g_link_pump_calls;
 
 namespace ableton
 {
@@ -43,6 +38,10 @@ namespace esp32
 template <typename ScanIpIfAddrs, typename LogT>
 class Context
 {
+  // One io_context and one FreeRTOS task serve every Context instance. The task blocks
+  // in io_context::run() (lwIP select()), so it costs nothing while the network is
+  // quiet: no periodic interrupt, no polling. Handlers posted from other tasks wake it
+  // through asio's select interrupter.
   class ServiceRunner
   {
     static void run(void* userParams)
@@ -50,78 +49,54 @@ class Context
       auto runner = static_cast<ServiceRunner*>(userParams);
       for (;;)
       {
-        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        g_link_pump_calls = g_link_pump_calls + 1; // witness: io_service is being pumped
-        runner->mpService->poll_one();
+        try
+        {
+          runner->mpService->run();
+          // run() only returns once the io_context is stopped; make it runnable again
+          // instead of spinning on an empty run().
+          runner->mpService->restart();
+          vTaskDelay(1);
+        }
+        catch (...)
+        {
+          // A throwing handler must not unwind the FreeRTOS task (that aborts the
+          // firmware). The handler is consumed; run() resumes with the rest.
+        }
       }
-    }
-
-    static bool IRAM_ATTR gptimerCallback(gptimer_handle_t timer, const gptimer_alarm_event_data_t *event_data, void *user_data) {
-      BaseType_t xHigherPriorityTaskWoken = pdFALSE;
-      vTaskNotifyGiveFromISR(reinterpret_cast<TaskHandle_t>(user_data), &xHigherPriorityTaskWoken);
-      return xHigherPriorityTaskWoken == pdTRUE;
     }
 
   public:
     ServiceRunner()
-      : mpService(new ::asio::io_service())
-      , mpWork(new ::asio::io_service::work(*mpService))
+      // Concurrency hint 1: only this task runs the io_context, which lets asio keep
+      // handlers posted from inside run() on a thread-private queue (no mutex).
+      : mpService(new ::asio::io_context(1))
+      , mpWork(new ::asio::executor_work_guard<::asio::io_context::executor_type>(
+          mpService->get_executor()))
     {
-      xTaskCreatePinnedToCore(run, "link", 6144, this, 2 | portPRIVILEGE_BIT,
-        &mTaskHandle, LINK_ESP_TASK_CORE_ID);
-
-      gptimer_config_t timer_config = {
-        .clk_src = GPTIMER_CLK_SRC_APB,
-        .direction = GPTIMER_COUNT_UP,
-        .resolution_hz = 1000000, // 1 MHz = 1us tick
-        .intr_priority = 0,       // Default interrupt priority
-        .flags = {.intr_shared = 0} // Assuming timer interrupt is not shared
-      };
-      ESP_ERROR_CHECK(gptimer_new_timer(&timer_config, &mGptimer));
-
-      gptimer_event_callbacks_t cbs = {
-        .on_alarm = gptimerCallback,
-      };
-      ESP_ERROR_CHECK(gptimer_register_event_callbacks(mGptimer, &cbs, mTaskHandle));
-
-      gptimer_alarm_config_t alarm_config = {
-        .alarm_count = 100, // 100us
-        .reload_count = 0,  // For periodic, set reload_count to 0 and use flags
-        .flags = {
-            .auto_reload_on_alarm = 1 // Enable auto-reload
-        }
-      };
-      ESP_ERROR_CHECK(::gptimer_set_alarm_action(mGptimer, &alarm_config)); // Correct function name
-      ESP_ERROR_CHECK(gptimer_enable(mGptimer));
-      ESP_ERROR_CHECK(gptimer_start(mGptimer));
+      xTaskCreatePinnedToCore(run,
+                              "link",
+                              LINK_ESP_TASK_STACK,
+                              this,
+                              LINK_ESP_TASK_PRIORITY,
+                              &mTaskHandle,
+                              LINK_ESP_TASK_CORE_ID);
     }
 
-    ~ServiceRunner()
-    {
-      vTaskDelete(mTaskHandle);
-      if (mGptimer) {
-        gptimer_stop(mGptimer);
-        gptimer_disable(mGptimer);
-        gptimer_del_timer(mGptimer);
-      }
-    }
+    ~ServiceRunner() { vTaskDelete(mTaskHandle); }
 
     template <typename Handler>
     void async(Handler handler)
     {
-      mpService->post(std::move(handler));
+      ::asio::post(*mpService, std::move(handler));
     }
 
-    ::asio::io_service& service() const
-    {
-      return *mpService;
-    }
+    ::asio::io_context& service() const { return *mpService; }
 
   private:
     TaskHandle_t mTaskHandle;
-    gptimer_handle_t mGptimer = nullptr;
-    std::unique_ptr<::asio::io_service> mpService;
-    std::unique_ptr<::asio::io_service::work> mpWork;
+    std::unique_ptr<::asio::io_context> mpService;
+    std::unique_ptr<::asio::executor_work_guard<::asio::io_context::executor_type>>
+      mpWork;
   };
 
 public:
@@ -140,7 +115,7 @@ public:
   }
 
   template <typename ExceptionHandler>
-  explicit Context(ExceptionHandler exceptHandler)
+  explicit Context(ExceptionHandler)
   {
   }
 
@@ -152,57 +127,86 @@ public:
   {
   }
 
-  void stop()
-  {
-  }
+  void stop() {}
 
   template <std::size_t BufferSize>
-  Socket<BufferSize> openUnicastSocket(const ::asio::ip::address_v4& addr)
+  Socket<BufferSize> openUnicastSocket(const ::asio::ip::address& addr)
   {
-    auto socket = Socket<BufferSize>{serviceRunner().service()};
+    auto socket =
+      addr.is_v4() ? Socket<BufferSize>{serviceRunner().service(), ::asio::ip::udp::v4()}
+                   : Socket<BufferSize>{serviceRunner().service(), ::asio::ip::udp::v6()};
     socket.mpImpl->mSocket.set_option(
       ::asio::ip::multicast::enable_loopback(addr.is_loopback()));
-    socket.mpImpl->mSocket.set_option(::asio::ip::multicast::outbound_interface(addr));
-    socket.mpImpl->mSocket.bind(::asio::ip::udp::endpoint{addr, 0});
+    if (addr.is_v4())
+    {
+      socket.mpImpl->mSocket.set_option(
+        ::asio::ip::multicast::outbound_interface(addr.to_v4()));
+      socket.mpImpl->mSocket.bind(::asio::ip::udp::endpoint{addr.to_v4(), 0});
+    }
+    else if (addr.is_v6())
+    {
+      const auto scopeId = addr.to_v6().scope_id();
+      socket.mpImpl->mSocket.set_option(
+        ::asio::ip::multicast::outbound_interface(static_cast<unsigned int>(scopeId)));
+      socket.mpImpl->mSocket.bind(::asio::ip::udp::endpoint{addr.to_v6(), 0});
+    }
+    else
+    {
+      throw(std::runtime_error("Unknown Protocol"));
+    }
     return socket;
   }
 
   template <std::size_t BufferSize>
-  Socket<BufferSize> openMulticastSocket(const ::asio::ip::address_v4& addr)
+  Socket<BufferSize> openMulticastSocket(const ::asio::ip::address& addr)
   {
-    auto socket = Socket<BufferSize>{serviceRunner().service()};
+    auto socket =
+      addr.is_v4() ? Socket<BufferSize>{serviceRunner().service(), ::asio::ip::udp::v4()}
+                   : Socket<BufferSize>{serviceRunner().service(), ::asio::ip::udp::v6()};
+
     socket.mpImpl->mSocket.set_option(::asio::ip::udp::socket::reuse_address(true));
     socket.mpImpl->mSocket.set_option(
       ::asio::socket_base::broadcast(!addr.is_loopback()));
     socket.mpImpl->mSocket.set_option(
       ::asio::ip::multicast::enable_loopback(addr.is_loopback()));
-    socket.mpImpl->mSocket.set_option(::asio::ip::multicast::outbound_interface(addr));
-    socket.mpImpl->mSocket.bind({::asio::ip::address::from_string("0.0.0.0"),
-      discovery::multicastEndpoint().port()});
-    socket.mpImpl->mSocket.set_option(::asio::ip::multicast::join_group(
-      discovery::multicastEndpoint().address().to_v4(), addr));
+
+    if (addr.is_v4())
+    {
+      socket.mpImpl->mSocket.set_option(
+        ::asio::ip::multicast::outbound_interface(addr.to_v4()));
+      socket.mpImpl->mSocket.bind(
+        {::asio::ip::address_v4::any(), discovery::multicastEndpointV4().port()});
+      socket.mpImpl->mSocket.set_option(::asio::ip::multicast::join_group(
+        discovery::multicastEndpointV4().address().to_v4(), addr.to_v4()));
+    }
+    else if (addr.is_v6())
+    {
+      const auto scopeId = addr.to_v6().scope_id();
+      socket.mpImpl->mSocket.set_option(
+        ::asio::ip::multicast::outbound_interface(static_cast<unsigned int>(scopeId)));
+      const auto multicastEndpoint = discovery::multicastEndpointV6(scopeId);
+      socket.mpImpl->mSocket.bind(
+        {::asio::ip::address_v6::any(), multicastEndpoint.port()});
+      socket.mpImpl->mSocket.set_option(
+        ::asio::ip::multicast::join_group(multicastEndpoint.address().to_v6(), scopeId));
+    }
+    else
+    {
+      throw(std::runtime_error("Unknown Protocol"));
+    }
     return socket;
   }
 
-  std::vector<::asio::ip::address> scanNetworkInterfaces()
-  {
-    return mScanIpIfAddrs();
-  }
+  std::vector<::asio::ip::address> scanNetworkInterfaces() { return mScanIpIfAddrs(); }
 
-  Timer makeTimer() const
-  {
-    return {serviceRunner().service()};
-  }
+  Timer makeTimer() const { return {serviceRunner().service()}; }
 
-  Log& log()
-  {
-    return mLog;
-  }
+  Log& log() { return mLog; }
 
   template <typename Handler>
   void async(Handler handler)
   {
-    serviceRunner().service().post(std::move(handler));
+    ::asio::post(serviceRunner().service(), std::move(handler));
   }
 
 private:
@@ -215,9 +219,7 @@ private:
     {
     };
 
-    void operator()(const Exception&)
-    {
-    }
+    void operator()(const Exception&) {}
   };
 
   static ServiceRunner& serviceRunner()

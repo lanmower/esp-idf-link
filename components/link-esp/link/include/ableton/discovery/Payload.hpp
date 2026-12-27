@@ -82,6 +82,11 @@ struct PayloadEntry
   template <typename It>
   friend It toNetworkByteStream(const PayloadEntry& entry, It out)
   {
+    // Don't serialize Entry if its value is of size zero
+    if (sizeInByteStream(entry.value) == 0)
+    {
+      return out;
+    }
     return toNetworkByteStream(
       entry.value, toNetworkByteStream(entry.header, std::move(out)));
   }
@@ -115,11 +120,13 @@ void parseByteStream(HandlerMap<It>& map, It bsBegin, const It bsEnd)
 
     // Ensure that the reported size of the entry does not exceed the
     // length of the byte stream
-    It valueEnd = valueBegin + header.size;
-    if (bsEnd < valueEnd)
+    using ItDiff = typename iterator_traits<It>::difference_type;
+    const auto remaining = distance(valueBegin, bsEnd);
+    if (remaining < 0 || static_cast<uint64_t>(remaining) < header.size)
     {
       throw range_error("Payload with incorrect size.");
     }
+    It valueEnd = valueBegin + static_cast<ItDiff>(header.size);
 
     // The next entry will start at the end of this one
     bsBegin = valueEnd;
@@ -161,8 +168,8 @@ struct Payload<First, Rest>
 
   // Concatenate payloads together into a single payload
   template <typename RhsFirst, typename RhsRest>
-  friend PayloadSum<RhsFirst, RhsRest> operator+(
-    Payload lhs, Payload<RhsFirst, RhsRest> rhs)
+  friend PayloadSum<RhsFirst, RhsRest> operator+(Payload lhs,
+                                                 Payload<RhsFirst, RhsRest> rhs)
   {
     return {std::move(lhs.mFirst), std::move(lhs.mRest) + std::move(rhs)};
   }
@@ -195,10 +202,7 @@ struct Payload<>
     return rhs;
   }
 
-  friend std::size_t sizeInByteStream(const Payload&)
-  {
-    return 0;
-  }
+  friend std::size_t sizeInByteStream(const Payload&) { return 0; }
 
   template <typename It>
   friend It toNetworkByteStream(const Payload&, It streamIt)
@@ -231,10 +235,7 @@ struct PayloadBuilder<First, Rest...>
 template <>
 struct PayloadBuilder<>
 {
-  Payload<> operator()()
-  {
-    return {};
-  }
+  Payload<> operator()() { return {}; }
 };
 
 // Parse payloads to values
@@ -253,20 +254,17 @@ struct ParsePayload<First, Rest...>
   }
 
   template <typename It, typename FirstHandler, typename... RestHandlers>
-  static void collectHandlers(
-    detail::HandlerMap<It>& map, FirstHandler handler, RestHandlers... rest)
+  static void collectHandlers(detail::HandlerMap<It>& map,
+                              FirstHandler handler,
+                              RestHandlers... rest)
   {
     using namespace std;
-    map[First::key] = [handler](const It begin, const It end) {
+    map[First::key] = [handler](const It begin, const It end)
+    {
       const auto res = First::fromNetworkByteStream(begin, end);
       if (res.second != end)
       {
-        std::ostringstream stringStream;
-        stringStream << "Parsing payload entry " << First::key
-                     << " did not consume the expected number of bytes. "
-                     << " Expected: " << distance(begin, end)
-                     << ", Actual: " << distance(begin, res.second);
-        throw range_error(stringStream.str());
+        throw range_error("Parsing payload failed");
       }
       handler(res.first);
     };

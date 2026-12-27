@@ -20,6 +20,7 @@
 #pragma once
 
 #include <ableton/discovery/Payload.hpp>
+#include <ableton/platforms/esp32/Hooks.hpp>
 #include <ableton/link/PayloadEntries.hpp>
 #include <ableton/link/PeerState.hpp>
 #include <ableton/link/SessionId.hpp>
@@ -28,20 +29,7 @@
 #include <ableton/util/SafeAsyncHandler.hpp>
 #include <chrono>
 #include <memory>
-
-#ifndef LINK_SESS_HOOK
-#define LINK_SESS_HOOK 0
-#endif
-
-extern "C" void wifi_link_msr_rx(unsigned mtype, unsigned len);
-#if LINK_SESS_HOOK
-extern "C" void wifi_link_msr_rx_port(unsigned localPort);
-#endif
-extern "C" void wifi_link_msr_note(unsigned kind);
-extern "C" void wifi_link_msr_start(unsigned ip, unsigned port);
-extern "C" void wifi_link_msr_rtt(unsigned micros);
-extern "C" void wifi_link_msr_ping(unsigned len);
-extern "C" void wifi_link_msr_fail_pts(unsigned n);
+#include <stdexcept>
 
 namespace ableton
 {
@@ -51,23 +39,30 @@ namespace link
 template <typename Clock, typename IoContext>
 struct Measurement
 {
-  using Point = std::pair<double, double>;
-  using Callback = std::function<void(std::vector<Point>)>;
+  using Callback = std::function<void(std::vector<double>&)>;
   using Micros = std::chrono::microseconds;
+  using Socket =
+    typename util::Injected<IoContext>::type::template Socket<v1::kMaxMessageSize>;
 
   static const std::size_t kNumberDataPoints = 100;
-  static const std::size_t kNumberMeasurements = 12;
+  // Upstream: 5 retries at 50 ms (250 ms of silence fails a session join). Over a
+  // busy 2.4 GHz SoftAP a pong burst is routinely late by more than that, so the
+  // ESP build tolerates LINK_ESP_MEASUREMENT_RETRIES x LINK_ESP_MEASUREMENT_RETRY_MS.
+  static const std::size_t kNumberMeasurements = LINK_ESP_MEASUREMENT_RETRIES;
 
   Measurement(const PeerState& state,
-    Callback callback,
-    asio::ip::address_v4 address,
-    Clock clock,
-    util::Injected<IoContext> io)
-    : mIo(std::move(io))
-    , mpImpl(std::make_shared<Impl>(
-        std::move(state), std::move(callback), std::move(address), std::move(clock), mIo))
+              Callback callback,
+              discovery::IpAddress address,
+              Clock clock,
+              util::Injected<IoContext> io,
+              Socket& socket)
+    : mpImpl(std::make_shared<Impl>(std::move(state),
+                                    std::move(callback),
+                                    std::move(address),
+                                    std::move(clock),
+                                    std::move(io),
+                                    socket))
   {
-    mpImpl->listen();
   }
 
   Measurement(const Measurement&) = delete;
@@ -75,32 +70,52 @@ struct Measurement
   Measurement(const Measurement&&) = delete;
   Measurement& operator=(Measurement&&) = delete;
 
+  template <typename It>
+  void operator()(const discovery::UdpEndpoint& from,
+                  const It messageBegin,
+                  const It messageEnd)
+  {
+    (*mpImpl)(from, messageBegin, messageEnd);
+  }
+
   struct Impl : std::enable_shared_from_this<Impl>
   {
-    using Socket =
-      typename util::Injected<IoContext>::type::template Socket<v1::kMaxMessageSize>;
     using Timer = typename util::Injected<IoContext>::type::Timer;
     using Log = typename util::Injected<IoContext>::type::Log;
 
     Impl(const PeerState& state,
-      Callback callback,
-      asio::ip::address_v4 address,
-      Clock clock,
-      util::Injected<IoContext> io)
-      : mSocket(io->template openUnicastSocket<v1::kMaxMessageSize>(address))
+         Callback callback,
+         discovery::IpAddress address,
+         Clock clock,
+         util::Injected<IoContext> io,
+         Socket& socket)
+      : mIo(std::move(io))
+      , mSocket(socket)
       , mSessionId(state.nodeState.sessionId)
-      , mEndpoint(state.endpoint)
       , mCallback(std::move(callback))
       , mClock(std::move(clock))
-      , mTimer(io->makeTimer())
+      , mTimer(mIo->makeTimer())
       , mMeasurementsStarted(0)
-      , mLastPingSent(0)
-      , mLog(channel(io->log(), "Measurement on gateway@" + address.to_string()))
+      , mLog(channel(mIo->log(), "Measurement on gateway@" + address.to_string()))
       , mSuccess(false)
     {
-      wifi_link_msr_start(
-        state.endpoint.address().is_v4() ? state.endpoint.address().to_v4().to_uint() : 0u,
-        state.endpoint.port());
+      if (state.measurementEndpoint.address().is_v4())
+      {
+        mEndpoint = state.measurementEndpoint;
+      }
+      else if (address.is_v6())
+      {
+        auto v6Address = state.measurementEndpoint.address().to_v6();
+        v6Address.scope_id(address.to_v6().scope_id());
+        mEndpoint = {v6Address, state.measurementEndpoint.port()};
+      }
+      else
+      {
+        throw std::runtime_error("Measurement endpoint is IPv6 but gateway is IPv4");
+      }
+
+      mData.reserve(kNumberDataPoints + 2);
+      LINK_ESP_DIAG_CALL(wifi_link_msr_start(LINK_ESP_V4(mEndpoint.address()), mEndpoint.port()));
       const auto ht = HostTime{mClock.micros()};
       sendPing(mEndpoint, discovery::makePayload(ht));
       resetTimer();
@@ -109,48 +124,51 @@ struct Measurement
     void resetTimer()
     {
       mTimer.cancel();
-      mTimer.expires_from_now(std::chrono::milliseconds(250));
-      mTimer.async_wait([this](const typename Timer::ErrorCode e) {
-        if (!e)
+      mTimer.expires_from_now(std::chrono::milliseconds(LINK_ESP_MEASUREMENT_RETRY_MS));
+      mTimer.async_wait(
+        [this](const typename Timer::ErrorCode e)
         {
-          if (mMeasurementsStarted < kNumberMeasurements)
+          if (!e)
           {
-            const auto ht = HostTime{mClock.micros()};
-            sendPing(mEndpoint, discovery::makePayload(ht));
-            ++mMeasurementsStarted;
-            resetTimer();
+            if (mMeasurementsStarted < kNumberMeasurements)
+            {
+              const auto ht = HostTime{mClock.micros()};
+              sendPing(mEndpoint, discovery::makePayload(ht));
+              ++mMeasurementsStarted;
+              resetTimer();
+            }
+            else
+            {
+              fail();
+            }
           }
-          else
-          {
-            fail();
-          }
-        }
-      });
-    }
-
-    void listen()
-    {
-      mSocket.receive(util::makeAsyncSafe(this->shared_from_this()));
+        });
     }
 
     // Operator to handle incoming messages on the interface
     template <typename It>
-    void operator()(
-      const asio::ip::udp::endpoint& from, const It messageBegin, const It messageEnd)
+    void operator()(const discovery::UdpEndpoint& from,
+                    const It messageBegin,
+                    const It messageEnd)
     {
       using namespace std;
       const auto result = v1::parseMessageHeader(messageBegin, messageEnd);
       const auto& header = result.first;
       const auto payloadBegin = result.second;
 
-      wifi_link_msr_rx(header.messageType,
-        static_cast<unsigned>(std::distance(messageBegin, messageEnd)));
+      LINK_ESP_DIAG_CALL(wifi_link_msr_rx(
+        header.messageType, static_cast<unsigned>(std::distance(messageBegin, messageEnd))));
 #if LINK_SESS_HOOK && !LINK_SESS_NO_MSRPORT
       wifi_link_msr_rx_port(mSocket.endpoint().port());
 #endif
 
       if (header.messageType == v1::kPong)
       {
+        if (!discovery::sameEndpointIgnoringScope(from, mEndpoint))
+        {
+          debug(mLog) << "Ignoring Pong message from unexpected endpoint " << from;
+          return;
+        }
         debug(mLog) << "Received Pong message from " << from;
 
         // parse for all entries
@@ -162,7 +180,8 @@ struct Measurement
         try
         {
           discovery::parsePayload<SessionMembership, GHostTime, PrevGHostTime, HostTime>(
-            payloadBegin, messageEnd,
+            payloadBegin,
+            messageEnd,
             [&sessionId](const SessionMembership& sms) { sessionId = sms.sessionId; },
             [&ghostTime](GHostTime gt) { ghostTime = std::move(gt.time); },
             [&prevGHostTime](PrevGHostTime gt) { prevGHostTime = std::move(gt.time); },
@@ -171,39 +190,39 @@ struct Measurement
         catch (const std::runtime_error& err)
         {
           warning(mLog) << "Failed parsing payload, caught exception: " << err.what();
-          wifi_link_msr_note(3);
-          listen();
+          LINK_ESP_DIAG_CALL(wifi_link_msr_note(3));
           return;
         }
 
         if (mSessionId == sessionId)
         {
-          wifi_link_msr_note(1);
+          LINK_ESP_DIAG_CALL(wifi_link_msr_note(1));
           const auto hostTime = mClock.micros();
-
+#if LINK_ESP_DIAG
           const auto rttUs = (hostTime - mLastPingSent).count();
-          wifi_link_msr_rtt(rttUs <= 0
-            ? 0u
-            : (rttUs > 0xffffffffLL ? 0xffffffffu : static_cast<unsigned>(rttUs)));
+          wifi_link_msr_rtt(rttUs <= 0 ? 0u
+                            : (rttUs > 0xffffffffLL ? 0xffffffffu
+                                                    : static_cast<unsigned>(rttUs)));
+#endif
 
           const auto payload =
             discovery::makePayload(HostTime{hostTime}, PrevGHostTime{ghostTime});
 
           sendPing(from, payload);
-          listen();
 
-          if (prevGHostTime != Micros{0})
+          if (ghostTime != Micros{0} && prevHostTime != Micros{0})
           {
-            wifi_link_msr_note(7);
             mData.push_back(
-              std::make_pair(static_cast<double>((hostTime + prevHostTime).count()) * 0.5,
-                static_cast<double>(ghostTime.count())));
-            mData.push_back(std::make_pair(static_cast<double>(prevHostTime.count()),
-              static_cast<double>((ghostTime + prevGHostTime).count()) * 0.5));
-          }
-          else
-          {
-            wifi_link_msr_note(8);
+              static_cast<double>(ghostTime.count())
+              - (static_cast<double>((hostTime + prevHostTime).count()) * 0.5));
+
+            if (prevGHostTime != Micros{0})
+            {
+              LINK_ESP_DIAG_CALL(wifi_link_msr_note(7));
+              mData.push_back(
+                (static_cast<double>((ghostTime + prevGHostTime).count()) * 0.5)
+                - static_cast<double>(prevHostTime.count()));
+            }
           }
 
           if (mData.size() > kNumberDataPoints)
@@ -217,37 +236,37 @@ struct Measurement
         }
         else
         {
-          wifi_link_msr_note(2);
+          LINK_ESP_DIAG_CALL(wifi_link_msr_note(2));
           fail();
         }
       }
       else
       {
         debug(mLog) << "Received invalid message from " << from;
-        listen();
       }
     }
 
     template <typename Payload>
-    void sendPing(asio::ip::udp::endpoint to, const Payload& payload)
+    void sendPing(discovery::UdpEndpoint to, const Payload& payload)
     {
       v1::MessageBuffer buffer;
       const auto msgBegin = std::begin(buffer);
       const auto msgEnd = v1::pingMessage(payload, msgBegin);
       const auto numBytes = static_cast<size_t>(std::distance(msgBegin, msgEnd));
 
+#if LINK_ESP_DIAG
       mLastPingSent = mClock.micros();
       wifi_link_msr_ping(static_cast<unsigned>(numBytes));
-
+#endif
       try
       {
         mSocket.send(buffer.data(), numBytes, to);
       }
       catch (const std::runtime_error& err)
       {
+        LINK_ESP_DIAG_CALL(wifi_link_msr_note(6));
         info(mLog) << "Failed to send Ping to " << to.address().to_string() << ": "
                    << err.what();
-        wifi_link_msr_note(6);
       }
     }
 
@@ -255,34 +274,55 @@ struct Measurement
     {
       mTimer.cancel();
       mSuccess = true;
-      wifi_link_msr_note(4);
+      LINK_ESP_DIAG_CALL(wifi_link_msr_note(4));
       debug(mLog) << "Measuring " << mEndpoint << " done.";
-      mCallback(mData);
+      std::weak_ptr<Impl> pHandle = this->shared_from_this();
+      mIo->async(
+        [pHandle]()
+        {
+          if (auto pLocked = pHandle.lock())
+          {
+            pLocked->mCallback(pLocked->mData);
+          }
+        });
     }
 
     void fail()
     {
-      wifi_link_msr_fail_pts(static_cast<unsigned>(mData.size()));
-      mData.clear();
-      wifi_link_msr_note(5);
+      // Stop retrying now: upstream leaves the retry timer armed after a session
+      // mismatch, so the instance keeps pinging until the callback destroys it.
+      mTimer.cancel();
+      LINK_ESP_DIAG_CALL(wifi_link_msr_fail_pts(static_cast<unsigned>(mData.size())));
+      LINK_ESP_DIAG_CALL(wifi_link_msr_note(5));
       debug(mLog) << "Measuring " << mEndpoint << " failed.";
-      mCallback(mData);
+      std::weak_ptr<Impl> pHandle = this->shared_from_this();
+      mIo->async(
+        [pHandle]()
+        {
+          if (auto pLocked = pHandle.lock())
+          {
+            pLocked->mData.clear();
+            pLocked->mCallback(pLocked->mData);
+          }
+        });
     }
 
-    Socket mSocket;
+    util::Injected<IoContext> mIo;
+    Socket& mSocket;
     SessionId mSessionId;
-    asio::ip::udp::endpoint mEndpoint;
-    std::vector<std::pair<double, double>> mData;
+    discovery::UdpEndpoint mEndpoint;
+    std::vector<double> mData;
     Callback mCallback;
     Clock mClock;
     Timer mTimer;
     std::size_t mMeasurementsStarted;
-    Micros mLastPingSent;
+#if LINK_ESP_DIAG
+    Micros mLastPingSent{0};
+#endif
     Log mLog;
     bool mSuccess;
   };
 
-  util::Injected<IoContext> mIo;
   std::shared_ptr<Impl> mpImpl;
 };
 

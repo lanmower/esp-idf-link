@@ -42,8 +42,9 @@ struct StartStopState
 
   StartStopState() = default;
 
-  StartStopState(
-    const bool aIsPlaying, const Beats aBeats, const std::chrono::microseconds aTimestamp)
+  StartStopState(const bool aIsPlaying,
+                 const Beats aBeats,
+                 const std::chrono::microseconds aTimestamp)
     : isPlaying(aIsPlaying)
     , beats(aBeats)
     , timestamp(aTimestamp)
@@ -82,6 +83,7 @@ struct StartStopState
       std::move(begin), std::move(end));
     auto state =
       StartStopState{get<0>(result.first), get<1>(result.first), get<2>(result.first)};
+    checkSafeMagnitude(state.timestamp.count(), "Start stop timestamp out of range");
     return make_pair(std::move(state), std::move(result.second));
   }
 
@@ -101,8 +103,8 @@ struct ClientStartStopState
   ClientStartStopState() = default;
 
   ClientStartStopState(const bool aIsPlaying,
-    const std::chrono::microseconds aTime,
-    const std::chrono::microseconds aTimestamp)
+                       const std::chrono::microseconds aTime,
+                       const std::chrono::microseconds aTimestamp)
     : isPlaying(aIsPlaying)
     , time(aTime)
     , timestamp(aTimestamp)

@@ -22,18 +22,7 @@
 #include <ableton/link/GhostXForm.hpp>
 #include <ableton/link/SessionId.hpp>
 #include <ableton/link/Timeline.hpp>
-#include <cstdint>
-
-#ifndef LINK_SESS_HOOK
-#define LINK_SESS_HOOK 0
-#endif
-
-#if LINK_SESS_HOOK
-extern "C" void wifi_link_sess_note(unsigned kind, const std::uint8_t* sessionId, const std::uint8_t* currentId, long long detail);
-#define LINK_SESS_NOTE(kind, sid, cur, detail) wifi_link_sess_note((kind), (sid), (cur), (detail))
-#else
-#define LINK_SESS_NOTE(kind, sid, cur, detail) ((void)0)
-#endif
+#include <ableton/platforms/esp32/Hooks.hpp>
 
 namespace ableton
 {
@@ -54,21 +43,22 @@ struct Session
 };
 
 template <typename Peers,
-  typename MeasurePeer,
-  typename JoinSessionCallback,
-  typename IoContext,
-  typename Clock>
+          typename MeasurePeer,
+          typename JoinSessionCallback,
+          typename IoContext,
+          typename Clock>
 class Sessions
 {
 public:
   using Timer = typename util::Injected<IoContext>::type::Timer;
+  static constexpr std::size_t kMaxOtherSessions = 1024;
 
   Sessions(Session init,
-    util::Injected<Peers> peers,
-    MeasurePeer measure,
-    JoinSessionCallback join,
-    util::Injected<IoContext> io,
-    Clock clock)
+           util::Injected<Peers> peers,
+           MeasurePeer measure,
+           JoinSessionCallback join,
+           util::Injected<IoContext> io,
+           Clock clock)
     : mPeers(std::move(peers))
     , mMeasure(std::move(measure))
     , mCallback(std::move(join))
@@ -85,10 +75,7 @@ public:
     mOtherSessions.clear();
   }
 
-  void resetTimeline(Timeline timeline)
-  {
-    mCurrent.timeline = std::move(timeline);
-  }
+  void resetTimeline(Timeline timeline) { mCurrent.timeline = std::move(timeline); }
 
   // Consider the observed session/timeline pair and return a possibly
   // new timeline that should be used going forward.
@@ -107,6 +94,11 @@ public:
         equal_range(begin(mOtherSessions), end(mOtherSessions), session, SessionIdComp{});
       if (range.first == range.second)
       {
+        if (mOtherSessions.size() >= kMaxOtherSessions)
+        {
+          debug(mIo->log()) << "Ignoring session " << sid << ": session limit reached";
+          return mCurrent.timeline;
+        }
         // brand new session, insert it into our list of known
         // sessions and launch a measurement
         launchSessionMeasurement(session);
@@ -129,8 +121,10 @@ private:
     if (!peers.empty())
     {
       // first criteria: always prefer the founding peer
-      const auto it = find_if(begin(peers), end(peers),
-        [&session](const Peer& peer) { return session.sessionId == peer.first.ident(); });
+      const auto it = find_if(begin(peers),
+                              end(peers),
+                              [&session](const Peer& peer)
+                              { return session.sessionId == peer.first.ident(); });
       // TODO: second criteria should be degree. We don't have that
       // represented yet so just use the first peer for now
       auto peer = it == end(peers) ? peers.front() : *it;
@@ -173,10 +167,11 @@ private:
         range.first->measurement = std::move(measurement);
         // If session times too close - fall back to session id order
         const auto ghostDiff = newGhost - curGhost;
-        LINK_SESS_NOTE(2, id.data(), mCurrent.sessionId.data(), static_cast<long long>(ghostDiff.count()));
+        LINK_SESS_NOTE(
+          2, id.data(), mCurrent.sessionId.data(), static_cast<long long>(ghostDiff.count()));
         if (ghostDiff > SESSION_EPS
             || (std::abs(ghostDiff.count()) < SESSION_EPS.count()
-                 && id < mCurrent.sessionId))
+                && id < mCurrent.sessionId))
         {
           // The new session wins, switch over to it
           auto current = mCurrent;
@@ -193,10 +188,6 @@ private:
           scheduleRemeasurement();
         }
       }
-      else
-      {
-        LINK_SESS_NOTE(2, id.data(), mCurrent.sessionId.data(), 0);
-      }
     }
   }
 
@@ -204,13 +195,15 @@ private:
   {
     // set a timer to re-measure the active session after a period
     mTimer.expires_from_now(std::chrono::microseconds{30000000});
-    mTimer.async_wait([this](const typename Timer::ErrorCode e) {
-      if (!e)
+    mTimer.async_wait(
+      [this](const typename Timer::ErrorCode e)
       {
-        launchSessionMeasurement(mCurrent);
-        scheduleRemeasurement();
-      }
-    });
+        if (!e)
+        {
+          launchSessionMeasurement(mCurrent);
+          scheduleRemeasurement();
+        }
+      });
   }
 
   void handleFailedMeasurement(const SessionId& id)
@@ -218,6 +211,8 @@ private:
     using namespace std;
 
     debug(mIo->log()) << "Session " << id << " measurement failed.";
+    // Kinds 3-6 are four separate log blocks in the application (fail, lwIP pools,
+    // ping/pong tallies, pool dump), not duplicates.
     LINK_SESS_NOTE(3, id.data(), mCurrent.sessionId.data(), 0);
     LINK_SESS_NOTE(4, id.data(), mCurrent.sessionId.data(), 0);
     LINK_SESS_NOTE(5, id.data(), mCurrent.sessionId.data(), 0);
@@ -303,10 +298,10 @@ private:
 };
 
 template <typename Peers,
-  typename MeasurePeer,
-  typename JoinSessionCallback,
-  typename IoContext,
-  typename Clock>
+          typename MeasurePeer,
+          typename JoinSessionCallback,
+          typename IoContext,
+          typename Clock>
 Sessions<Peers, MeasurePeer, JoinSessionCallback, IoContext, Clock> makeSessions(
   Session init,
   util::Injected<Peers> peers,
@@ -316,8 +311,12 @@ Sessions<Peers, MeasurePeer, JoinSessionCallback, IoContext, Clock> makeSessions
   Clock clock)
 {
   using namespace std;
-  return {std::move(init), std::move(peers), std::move(measure), std::move(join),
-    std::move(io), std::move(clock)};
+  return {std::move(init),
+          std::move(peers),
+          std::move(measure),
+          std::move(join),
+          std::move(io),
+          std::move(clock)};
 }
 
 } // namespace link

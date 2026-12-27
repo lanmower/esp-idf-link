@@ -38,7 +38,7 @@ namespace asio
 // after a timeout. This gives us a guaranteed minimum signaling rate which is defined
 // by the fallbackPeriod parameter.
 
-template <typename Callback, typename Duration>
+template <typename Callback, typename Duration, typename ThreadFactory>
 class LockFreeCallbackDispatcher
 {
 public:
@@ -46,25 +46,32 @@ public:
     : mCallback(std::move(callback))
     , mFallbackPeriod(std::move(fallbackPeriod))
     , mRunning(true)
-    , mThread([this] { run(); })
   {
   }
 
-  ~LockFreeCallbackDispatcher()
+  ~LockFreeCallbackDispatcher() { stop(); }
+
+  void start()
   {
-    mRunning = false;
-    mCondition.notify_one();
-    mThread.join();
+    mThread = ThreadFactory::makeThread("Link Dispatcher", [this] { run(); });
   }
 
-  void invoke()
+  void stop()
   {
-    if (mMutex.try_lock())
+    const auto wasRunning = mRunning.exchange(false);
+    if (!wasRunning)
     {
-      mCondition.notify_one();
-      mMutex.unlock();
+      return;
+    }
+
+    mCondition.notify_one();
+    if (mThread.joinable())
+    {
+      mThread.join();
     }
   }
+
+  void invoke() { mCondition.notify_one(); }
 
 private:
   void run()
@@ -75,6 +82,12 @@ private:
         std::unique_lock<std::mutex> lock(mMutex);
         mCondition.wait_for(lock, mFallbackPeriod);
       }
+
+      if (!mRunning.load())
+      {
+        break;
+      }
+
       mCallback();
     }
   }

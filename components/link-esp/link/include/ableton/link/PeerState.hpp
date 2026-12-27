@@ -20,8 +20,11 @@
 #pragma once
 
 #include <ableton/discovery/Payload.hpp>
-#include <ableton/link/MeasurementEndpointV4.hpp>
+#include <ableton/link/EndpointV4.hpp>
+#include <ableton/link/EndpointV6.hpp>
 #include <ableton/link/NodeState.hpp>
+
+#include <optional>
 
 namespace ableton
 {
@@ -34,56 +37,138 @@ namespace link
 
 struct PeerState
 {
+  static constexpr std::int32_t kMep4Key = 'mep4';
+  using MeasurementEndpointV4 = EndpointV4<kMep4Key>;
+  static_assert(MeasurementEndpointV4::key == 0x6d657034, "Unexpected byte order");
+
+  static constexpr std::int32_t kMep6Key = 'mep6';
+  using MeasurementEndpointV6 = EndpointV6<kMep6Key>;
+  static_assert(MeasurementEndpointV6::key == 0x6d657036, "Unexpected byte order");
+
+  static constexpr std::int32_t kAep4Key = 'aep4';
+  using AudioEndpointV4 = EndpointV4<kAep4Key>;
+  static_assert(AudioEndpointV4::key == 0x61657034, "Unexpected byte order");
+
+  static constexpr std::int32_t kAep6Key = 'aep6';
+  using AudioEndpointV6 = EndpointV6<kAep6Key>;
+  static_assert(AudioEndpointV6::key == 0x61657036, "Unexpected byte order");
+
   using IdType = NodeId;
 
-  IdType ident() const
-  {
-    return nodeState.ident();
-  }
+  IdType ident() const { return nodeState.ident(); }
 
-  SessionId sessionId() const
-  {
-    return nodeState.sessionId;
-  }
+  SessionId sessionId() const { return nodeState.sessionId; }
 
-  Timeline timeline() const
-  {
-    return nodeState.timeline;
-  }
+  Timeline timeline() const { return nodeState.timeline; }
 
-  StartStopState startStopState() const
+  StartStopState startStopState() const { return nodeState.startStopState; }
+
+  std::optional<ArrangementTimeline> arrangementTimeline() const
   {
-    return nodeState.startStopState;
+    return nodeState.arrangementTimeline;
   }
 
   friend bool operator==(const PeerState& lhs, const PeerState& rhs)
   {
-    return lhs.nodeState == rhs.nodeState && lhs.endpoint == rhs.endpoint;
+    return lhs.nodeState == rhs.nodeState
+           && lhs.measurementEndpoint == rhs.measurementEndpoint
+           && lhs.audioEndpoint == rhs.audioEndpoint;
   }
 
-  friend auto toPayload(const PeerState& state)
-    -> decltype(std::declval<NodeState::Payload>()
-                + discovery::makePayload(MeasurementEndpointV4{{}}))
+  // Serializes as upstream's NodeState payload + mep4 + mep6 + aep4 + aep6 would, one
+  // entry at a time. An endpoint whose IP version does not match its entry has
+  // sizeInByteStream() zero and is not written, which switches between v4 and v6.
+  struct PayloadView
   {
-    return toPayload(state.nodeState)
-           + discovery::makePayload(MeasurementEndpointV4{state.endpoint});
-  }
+    const PeerState& state;
+
+    template <typename Fn>
+    void forEachEntry(Fn&& fn) const
+    {
+      using discovery::PayloadEntry;
+      const NodeState& node = state.nodeState;
+      const discovery::UdpEndpoint audio4 =
+        state.audioEndpoint ? *state.audioEndpoint
+                            : discovery::UdpEndpoint{discovery::IpAddressV6{}, 0};
+      const discovery::UdpEndpoint audio6 =
+        state.audioEndpoint ? *state.audioEndpoint
+                            : discovery::UdpEndpoint{discovery::IpAddressV4{}, 0};
+      fn(PayloadEntry<Timeline>{node.timeline});
+      fn(PayloadEntry<SessionMembership>{SessionMembership{node.sessionId}});
+      fn(PayloadEntry<StartStopState>{node.startStopState});
+      fn(PayloadEntry<NodeState::OptionalArrangementTimelineEntry>{
+        NodeState::OptionalArrangementTimelineEntry{node.arrangementTimeline}});
+      fn(PayloadEntry<MeasurementEndpointV4>{
+        MeasurementEndpointV4{state.measurementEndpoint}});
+      fn(PayloadEntry<MeasurementEndpointV6>{
+        MeasurementEndpointV6{state.measurementEndpoint}});
+      fn(PayloadEntry<AudioEndpointV4>{AudioEndpointV4{audio4}});
+      fn(PayloadEntry<AudioEndpointV6>{AudioEndpointV6{audio6}});
+    }
+
+    friend std::size_t sizeInByteStream(const PayloadView& view)
+    {
+      std::size_t size = 0;
+      view.forEachEntry([&](const auto& entry) { size += sizeInByteStream(entry); });
+      return size;
+    }
+
+    template <typename It>
+    friend It toNetworkByteStream(const PayloadView& view, It out)
+    {
+      view.forEachEntry(
+        [&](const auto& entry) { out = toNetworkByteStream(entry, std::move(out)); });
+      return out;
+    }
+  };
+
+  friend PayloadView toPayload(const PeerState& state) { return {state}; }
 
   template <typename It>
   static PeerState fromPayload(NodeId id, It begin, It end)
   {
     using namespace std;
-    auto peerState = PeerState{NodeState::fromPayload(std::move(id), begin, end), {}};
+    auto peerState = PeerState{NodeState::fromPayload(std::move(id), begin, end), {}, {}};
 
-    discovery::parsePayload<MeasurementEndpointV4>(
-      std::move(begin), std::move(end), [&peerState](MeasurementEndpointV4 me4) {
-        peerState.endpoint = std::move(me4.ep);
+    discovery::parsePayload<MeasurementEndpointV4,
+                            MeasurementEndpointV6,
+                            AudioEndpointV4,
+                            AudioEndpointV6>(
+      std::move(begin),
+      std::move(end),
+      [&peerState](MeasurementEndpointV4 me4)
+      { peerState.measurementEndpoint = std::move(me4.ep); },
+      [&peerState](MeasurementEndpointV6 me6)
+      { peerState.measurementEndpoint = std::move(me6.ep); },
+      [&peerState](AudioEndpointV4 ae4)
+      {
+        peerState.audioEndpoint =
+          std::optional<discovery::UdpEndpoint>(std::move(ae4.ep));
+      },
+      [&peerState](AudioEndpointV6 ae6)
+      {
+        peerState.audioEndpoint =
+          std::optional<discovery::UdpEndpoint>(std::move(ae6.ep));
       });
     return peerState;
   }
 
+  friend bool isPeerStateFromSource(const PeerState& state,
+                                    const discovery::UdpEndpoint& from)
+  {
+    if (!discovery::sameAddressIgnoringScope(
+          state.measurementEndpoint.address(), from.address()))
+    {
+      return false;
+    }
+    return !state.audioEndpoint
+           || discovery::sameAddressIgnoringScope(
+             state.audioEndpoint->address(), from.address());
+  }
+
   NodeState nodeState;
-  asio::ip::udp::endpoint endpoint;
+  discovery::UdpEndpoint measurementEndpoint;
+  std::optional<discovery::UdpEndpoint> audioEndpoint;
 };
 
 } // namespace link

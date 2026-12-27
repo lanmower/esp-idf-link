@@ -17,18 +17,19 @@
 
 #pragma once
 
-#include <ableton/platforms/asio/AsioWrapper.hpp>
+#include <ableton/discovery/AsioTypes.hpp>
 #include <arpa/inet.h>
+#include <esp_idf_version.h>
 #include <esp_netif.h>
+#include <ableton/platforms/esp32/Hooks.hpp>
 #include <net/if.h>
 #include <vector>
-#include <cstdint>
 
-// Globals (defined in the application, main/wifi_config.cpp): witness Link's interface
-// scan so the app can log how many usable addresses discovery found to broadcast on.
-extern volatile std::uint32_t g_link_scan_calls;
-extern volatile std::uint32_t g_link_scan_last_ip;
-extern volatile std::uint32_t g_link_scan_last_count;
+// esp_netif_next_unsafe() was introduced in ESP-IDF v5.5 as a rename of
+// esp_netif_next() to make the thread-unsafety explicit.
+#if ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 5, 0)
+#define esp_netif_next_unsafe esp_netif_next
+#endif
 
 namespace ableton
 {
@@ -37,33 +38,44 @@ namespace platforms
 namespace esp32
 {
 
-// ESP32 implementation of ip interface address scanner
+// ESP32 implementation of ip interface address scanner.
+// Uses esp_netif_tcpip_exec() to iterate network interfaces safely from
+// the TCPIP thread, where the interface list is guaranteed stable.
+// esp_netif_tcpip_exec() is available in ESP-IDF v5.3 and later.
 struct ScanIpIfAddrs
 {
-  std::vector<::asio::ip::address> operator()()
+  std::vector<discovery::IpAddress> operator()()
   {
-    std::vector<::asio::ip::address> addrs;
-    // Get first network interface
-    esp_netif_t* esp_netif = esp_netif_next_unsafe(NULL);
-    while (esp_netif)
-    {
-      // Check if interface is active
-      if (esp_netif_is_netif_up(esp_netif))
+    std::vector<discovery::IpAddress> addrs;
+    esp_netif_tcpip_exec(
+      [](void* ctx) -> esp_err_t
       {
-        esp_netif_ip_info_t ip_info;
-        esp_netif_get_ip_info(esp_netif, &ip_info);
-        // Skip interfaces without a valid IP (0.0.0.0) -- Link cannot bind/broadcast on them
-        if (ip_info.ip.addr != 0)
+        auto& out = *static_cast<std::vector<discovery::IpAddress>*>(ctx);
+        // Get first network interface
+        esp_netif_t* esp_netif = esp_netif_next_unsafe(NULL);
+        while (esp_netif)
         {
-          addrs.emplace_back(::asio::ip::address_v4(ntohl(ip_info.ip.addr)));
-          g_link_scan_last_ip = ip_info.ip.addr;
+          // Check if interface is active
+          if (esp_netif_is_netif_up(esp_netif))
+          {
+            esp_netif_ip_info_t ip_info;
+            esp_netif_get_ip_info(esp_netif, &ip_info);
+            // An up netif without an address (STA before DHCP, AP being torn down)
+            // cannot bind; a gateway on 0.0.0.0 only fails and is retried every scan.
+            if (ip_info.ip.addr != 0)
+            {
+              out.emplace_back(::asio::ip::address_v4(ntohl(ip_info.ip.addr)));
+              LINK_ESP_DIAG_CALL(::g_link_scan_last_ip = ip_info.ip.addr);
+            }
+          }
+          // Get next network interface
+          esp_netif = esp_netif_next_unsafe(esp_netif);
         }
-      }
-      // Get next network interface
-      esp_netif = esp_netif_next_unsafe(esp_netif);
-    }
-    g_link_scan_calls = g_link_scan_calls + 1;
-    g_link_scan_last_count = (std::uint32_t)addrs.size();
+        return ESP_OK;
+      },
+      &addrs);
+    LINK_ESP_DIAG_CALL(::g_link_scan_calls = ::g_link_scan_calls + 1);
+    LINK_ESP_DIAG_CALL(::g_link_scan_last_count = static_cast<std::uint32_t>(addrs.size()));
     return addrs;
   }
 };

@@ -19,23 +19,14 @@
 
 #pragma once
 
-#include <ableton/platforms/asio/AsioWrapper.hpp>
+#include <ableton/discovery/AsioTypes.hpp>
+#include <ableton/platforms/esp32/Hooks.hpp>
 #include <ableton/util/SafeAsyncHandler.hpp>
 #include <array>
 #include <cassert>
+#include <memory>
 #include <stdexcept>
 #include <string>
-
-// Provided by the application (main/wifi_config.cpp). Called for every multicast Link
-// discovery datagram so the app can unicast-bridge it across the ESP32 SoftAP boundary,
-// which does not carry multicast between the host and its stations. No-op elsewhere.
-extern "C" void wifi_link_multicast_forward(const uint8_t* data, unsigned len, unsigned dport, unsigned dstip);
-extern "C" void wifi_link_rx_datagram(unsigned srcip, unsigned srcport, unsigned len, const uint8_t* data);
-extern "C" void wifi_link_send_dst(unsigned dstip, unsigned port);
-extern "C" void wifi_link_send_note(unsigned kind, unsigned err);
-#if defined(ESP_PLATFORM)
-extern "C" void wifi_link_send_backoff();
-#endif
 
 namespace ableton
 {
@@ -47,8 +38,8 @@ namespace asio
 template <std::size_t MaxPacketSize>
 struct Socket
 {
-  Socket(::asio::io_service& io)
-    : mpImpl(std::make_shared<Impl>(io))
+  Socket(::asio::io_context& io, ::asio::ip::udp protocol)
+    : mpImpl(std::make_shared<Impl>(io, protocol))
   {
   }
 
@@ -61,36 +52,40 @@ struct Socket
   }
 
   std::size_t send(const uint8_t* const pData,
-    const size_t numBytes,
-    const ::asio::ip::udp::endpoint& to)
+                   const size_t numBytes,
+                   const discovery::UdpEndpoint& to)
   {
-    assert(numBytes < MaxPacketSize);
-    const unsigned dstip = to.address().is_v4() ? to.address().to_v4().to_uint() : 0u;
-    wifi_link_send_dst(dstip, to.port());
+    assert(numBytes <= MaxPacketSize);
+#if LINK_ESP_DIAG || LINK_ESP_SEND_HOOK
+    const unsigned dstip = LINK_ESP_V4(to.address());
+    LINK_ESP_DIAG_CALL(wifi_link_send_dst(dstip, to.port()));
+#endif
 
-    const unsigned kSendAttempts = 3;
+    // lwIP returns ENOMEM transiently when its pbuf pool or the Wi-Fi TX queue is full;
+    // a short bounded retry turns most of those into a delivered datagram instead of a
+    // lost announcement or ping.
     std::size_t sent = 0;
-    for (unsigned attempt = 0; attempt < kSendAttempts; ++attempt)
+    for (unsigned attempt = 0;; ++attempt)
     {
       ::asio::error_code ec;
+      // asio: flags come AFTER the endpoint (opposite of Boost.Asio).
       sent = mpImpl->mSocket.send_to(::asio::buffer(pData, numBytes), to, 0, ec);
       if (!ec)
       {
-        wifi_link_send_note(attempt == 0 ? 0u : 1u, 0u);
+        LINK_ESP_DIAG_CALL(wifi_link_send_note(attempt == 0 ? 0u : 1u, 0u));
         break;
       }
-      wifi_link_send_note(2u, static_cast<unsigned>(ec.value()));
-      if (attempt + 1 == kSendAttempts)
+      LINK_ESP_DIAG_CALL(wifi_link_send_note(2u, static_cast<unsigned>(ec.value())));
+      if (attempt + 1 >= LINK_ESP_SEND_ATTEMPTS)
       {
-        wifi_link_send_note(3u, static_cast<unsigned>(ec.value()));
+        LINK_ESP_DIAG_CALL(wifi_link_send_note(3u, static_cast<unsigned>(ec.value())));
         throw std::runtime_error{"send_to: " + ec.message()};
       }
-#if defined(ESP_PLATFORM)
-      wifi_link_send_backoff();
-#endif
+      link_esp_send_backoff();
     }
 
-    wifi_link_multicast_forward(pData, static_cast<unsigned>(numBytes), to.port(), dstip);
+    LINK_ESP_SEND_HOOK_CALL(
+      wifi_link_multicast_forward(pData, static_cast<unsigned>(numBytes), to.port(), dstip));
     return sent;
   }
 
@@ -98,20 +93,15 @@ struct Socket
   void receive(Handler handler)
   {
     mpImpl->mHandler = std::move(handler);
-    mpImpl->mSocket.async_receive_from(
-      ::asio::buffer(mpImpl->mReceiveBuffer, MaxPacketSize), mpImpl->mSenderEndpoint,
-      util::makeAsyncSafe(mpImpl));
+    mpImpl->receive();
   }
 
-  ::asio::ip::udp::endpoint endpoint() const
-  {
-    return mpImpl->mSocket.local_endpoint();
-  }
+  discovery::UdpEndpoint endpoint() const { return mpImpl->mSocket.local_endpoint(); }
 
-  struct Impl
+  struct Impl : std::enable_shared_from_this<Impl>
   {
-    Impl(::asio::io_service& io)
-      : mSocket(io, ::asio::ip::udp::v4())
+    Impl(::asio::io_context& io, ::asio::ip::udp protocol)
+      : mSocket(io, protocol)
     {
     }
 
@@ -124,24 +114,36 @@ struct Socket
       mSocket.close(ec);
     }
 
+    void receive()
+    {
+      mSocket.async_receive_from(::asio::buffer(mReceiveBuffer, MaxPacketSize),
+                                 mSenderEndpoint,
+                                 util::makeAsyncSafe(this->shared_from_this()));
+    }
+
     void operator()(const ::asio::error_code& error, const std::size_t numBytes)
     {
       if (!error && numBytes > 0 && numBytes <= MaxPacketSize)
       {
         const auto bufBegin = begin(mReceiveBuffer);
-        wifi_link_rx_datagram(
-          mSenderEndpoint.address().is_v4() ? mSenderEndpoint.address().to_v4().to_uint() : 0u,
-          mSenderEndpoint.port(), static_cast<unsigned>(numBytes), mReceiveBuffer.data());
+        LINK_ESP_DIAG_CALL(wifi_link_rx_datagram(LINK_ESP_V4(mSenderEndpoint.address()),
+          mSenderEndpoint.port(), static_cast<unsigned>(numBytes), mReceiveBuffer.data()));
         mHandler(mSenderEndpoint, bufBegin, bufBegin + static_cast<ptrdiff_t>(numBytes));
+      }
+      else if (error != ::asio::error::operation_aborted && mSocket.is_open())
+      {
+        // A receive can fail with a transient error without the socket being unusable.
+        // Keep listening unless the socket was closed.
+        receive();
       }
     }
 
-    ::asio::ip::udp::socket mSocket;
-    ::asio::ip::udp::endpoint mSenderEndpoint;
+    discovery::UdpSocket mSocket;
+    discovery::UdpEndpoint mSenderEndpoint;
     using Buffer = std::array<uint8_t, MaxPacketSize>;
     Buffer mReceiveBuffer;
     using ByteIt = typename Buffer::const_iterator;
-    std::function<void(const ::asio::ip::udp::endpoint&, ByteIt, ByteIt)> mHandler;
+    std::function<void(const discovery::UdpEndpoint&, ByteIt, ByteIt)> mHandler;
   };
 
   std::shared_ptr<Impl> mpImpl;

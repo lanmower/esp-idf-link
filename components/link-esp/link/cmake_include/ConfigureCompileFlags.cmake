@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.0)
+cmake_minimum_required(VERSION 3.16)
 
 set(build_flags_COMMON_LIST)
 set(build_flags_DEBUG_LIST)
@@ -32,8 +32,10 @@ if(UNIX)
       "-Wno-disabled-macro-expansion"
       "-Wno-exit-time-destructors"
       "-Wno-padded"
+      "-Wno-poison-system-directories"
       "-Wno-reserved-id-macro"
       "-Wno-unknown-warning-option"
+      "-Wno-unsafe-buffer-usage"
       "-Wno-unused-member-function"
     )
 
@@ -57,6 +59,16 @@ if(UNIX)
     )
   endif()
 
+  # UBSan support
+  if(LINK_ENABLE_UBSAN)
+    set(build_flags_COMMON_LIST
+      ${build_flags_COMMON_LIST}
+      "-fsanitize=undefined"
+      "-fno-sanitize-recover=undefined"
+      "-fno-omit-frame-pointer"
+    )
+  endif()
+
 # __        ___           _
 # \ \      / (_)_ __   __| | _____      _____
 #  \ \ /\ / /| | '_ \ / _` |/ _ \ \ /\ / / __|
@@ -70,6 +82,9 @@ elseif(${CMAKE_CXX_COMPILER_ID} STREQUAL MSVC)
     add_definitions("/DLINK_BUILD_VLD=1")
   else()
     add_definitions("/DLINK_BUILD_VLD=0")
+  endif()
+  if(LINK_WINDOWS_SETTHREADDESCRIPTION)
+    add_definitions("/DLINK_WINDOWS_SETTHREADDESCRIPTION")
   endif()
 
   set(build_flags_DEBUG_LIST
@@ -124,6 +139,8 @@ elseif(${CMAKE_CXX_COMPILER_ID} STREQUAL MSVC)
       "/wd4868" # Compiler may not enforce left-to-right evaluation order in braced initializer list
       "/wd5026" # Move constructor was implicitly defined as deleted
       "/wd5027" # Move assignment operator was implicitly defined as deleted
+      "/wd5262" # implicit fall-through
+      "/wd5264" # 'variable-name': 'const' variable is not used
     )
   endif()
 
