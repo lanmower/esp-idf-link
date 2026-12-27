@@ -54,6 +54,7 @@ extern "C" {
 #define LC_MEAS_RETRY_US 250000                  /* Link: 50 ms; longer rides out a busy 2.4 GHz access point */
 #endif
 #define LC_MEAS_POINTS 102                       /* Link finishes above 100 data points */
+#define LC_MEAS_PONGS (2 * LC_MEAS_POINTS)       /* pongs one measurement takes before it fails */
 
 typedef int (*lc_send_fn)(void *ctx, uint32_t ip, uint16_t port, const uint8_t *data, uint32_t len);
 
@@ -99,6 +100,7 @@ struct lc_measurement {                          /* one at a time */
     uint16_t port;
     uint8_t retries;
     int64_t due;                                 /* host time of the next ping if no pong arrives */
+    uint32_t pongs;
     uint32_t n;
     int64_t point2[LC_MEAS_POINTS];              /* twice each (ghost - host) offset */
 };
@@ -110,6 +112,7 @@ struct lc_node {
     uint16_t port;                               /* the unicast socket's port */
     uint8_t enabled, startstop_sync;
     uint8_t fresh;                               /* never enabled: the first session starts at beat 0 */
+    uint8_t answered;                            /* a ping was answered since the last reset */
     uint8_t id[8];
     uint8_t session[8];
     struct lc_timeline timeline;                 /* the session's, ghost time */

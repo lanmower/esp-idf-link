@@ -100,7 +100,8 @@ int64_t lc_phase(int64_t beats, int64_t quantum)   /* Phase.hpp phase(): [0, qua
 uint32_t lc_bpm_milli(int32_t mpb) { return mpb > 0 ? (uint32_t)udiv64(60000000000ull, (uint32_t)mpb, NULL) : 0; }
 int32_t lc_mpb_from_bpm_milli(uint32_t bpm_milli)
 {
-    return bpm_milli ? (int32_t)udiv64(60000000000ull, bpm_milli, NULL) : LC_MPB_MAX;
+    uint64_t mpb = bpm_milli ? udiv64(60000000000ull, bpm_milli, NULL) : LC_MPB_MAX;
+    return mpb > INT32_MAX ? INT32_MAX : (int32_t)mpb;   /* below 28 mBPM the quotient left int32 */
 }
 
 int64_t lc_timeline_beat(const struct lc_timeline *tl, int64_t t)   /* Timeline.hpp toBeats */
@@ -241,6 +242,11 @@ static void reset_state(struct lc_node *n, int64_t now)
 {
     struct lc_timeline tl;
     int64_t beat = n->fresh ? 0 : lc_beat_at(n, now);
+    if (beat > SAFE_MAGNITUDE / 2 || beat < -(SAFE_MAGNITUDE / 2))   /* peers reject beats past 2^52 */
+        beat = lc_phase(beat, (int64_t)1024 * LC_UBEAT);
+    n->rng ^= (uint32_t)now;                     /* the same seed after a reboot must not give the same ids */
+    if (!n->rng)
+        n->rng = 0x9E3779B9u;
     new_id(n, n->id);
     memcpy(n->session, n->id, 8);
     n->intercept = -now;                         /* initXForm: ghost time 0 now */
@@ -254,6 +260,7 @@ static void reset_state(struct lc_node *n, int64_t now)
     forget_measurement(n);
     n->remeasure_at = 0;
     n->fresh = 0;
+    n->answered = 0;
     if (n->peer_count)
         n->changes |= LC_CHANGED_PEERS;
     n->peer_count = 0;
@@ -330,11 +337,16 @@ static struct lc_other *other_find(struct lc_node *n, const uint8_t *session)
             return &n->others[i];
     return NULL;
 }
+/* a free entry, else one already compared whose peers have all gone: Link keeps 1024 sessions, this table is small,
+ * and every restart of a peer's Link is a new session */
 static struct lc_other *other_slot(struct lc_node *n)
 {
     uint32_t i;
     for (i = 0; i < LC_MAX_SESSIONS; i++)
         if (!n->others[i].used)
+            return &n->others[i];
+    for (i = 0; i < LC_MAX_SESSIONS; i++)
+        if (n->others[i].state == LC_OTHER_MEASURED && !session_peer(n, n->others[i].id))
             return &n->others[i];
     return NULL;
 }
@@ -342,6 +354,10 @@ static struct lc_other *other_slot(struct lc_node *n)
 static void next_measurement(struct lc_node *n, int64_t now)
 {
     uint32_t i;
+    if (!n->meas.active && n->remeasure_at && now >= n->remeasure_at) {   /* before the others: they never end */
+        n->remeasure_at = now + REMEASURE_US;
+        measure(n, n->session, now);
+    }
     for (i = 0; i < LC_MAX_SESSIONS && !n->meas.active; i++) {
         struct lc_other *o = &n->others[i];
         if (o->used && o->state == LC_OTHER_PENDING) {
@@ -427,6 +443,10 @@ static void pong(struct lc_node *n, uint32_t ip, uint16_t port, const uint8_t *p
     uint32_t o = 0;
     if (!m->active || ip != m->ip || port != m->port)
         return;                                  /* Measurement: a Pong from another endpoint is ignored */
+    if (++m->pongs > LC_MEAS_PONGS) {            /* pongs that never add up: ghost time 0, or no HostTime echo */
+        measured(n, 0, now);
+        return;
+    }
     while (o + 8u <= len) {
         uint32_t key = r32(p + o), size = r32(p + o + 4);
         const uint8_t *v = p + o + 8;
@@ -481,6 +501,7 @@ static void ping(struct lc_node *n, uint32_t ip, uint16_t port, const uint8_t *p
     w64(&w, ghost(n, now));
     wbytes(&w, p, len);                          /* the ping's payload, echoed */
     send(n, ip, port, b, w.n);
+    n->answered = 1;
 }
 
 static struct lc_peer *peer_slot(struct lc_node *n, const uint8_t *id)
@@ -533,8 +554,8 @@ static void peer_state(struct lc_node *n, const uint8_t *id, uint32_t ttl, uint3
             s.startstop.playing = v[0] != 0;
             s.startstop.beats = r64(v + 1);
             s.startstop.stamp = r64(v + 9);
-            if (!safe(s.startstop.beats))
-                return;
+            if (!safe(s.startstop.beats) || !safe(s.startstop.stamp))
+                return;                          /* StartStopState.hpp checkSafeMagnitude, both */
             break;
         case K_MEP4:
             if (size != 6)
@@ -559,6 +580,14 @@ static void peer_state(struct lc_node *n, const uint8_t *id, uint32_t ttl, uint3
     }
     if (have != 7u || s.ip != src)
         return;                                  /* "peer state endpoint is not the sender" */
+    /* a peer can only be in a session we founded after a pong of ours, so one that already is has it from before
+     * a reboot that repeated our id: take another, or we would never measure it */
+    if (!n->answered && id_eq(s.session, n->session) && id_eq(n->session, n->id)) {
+        new_id(n, n->id);
+        memcpy(n->session, n->id, 8);
+        n->changes |= LC_CHANGED_SESSION;
+        changed(n, now);
+    }
     slot = peer_slot(n, id);
     if (!slot)
         return;
@@ -654,10 +683,6 @@ int64_t lc_poll(struct lc_node *n, int64_t now)
             measured(n, 0, now);
         }
     }
-    if (n->remeasure_at && now >= n->remeasure_at && !n->meas.active) {
-        n->remeasure_at = now + REMEASURE_US;
-        measure(n, n->session, now);
-    }
     next_measurement(n, now);
     if (n->ip && now >= n->next_broadcast)
         broadcast(n, MSG_ALIVE, LC_MCAST_IP, LC_MCAST_PORT, now);
@@ -666,7 +691,7 @@ int64_t lc_poll(struct lc_node *n, int64_t now)
         next = n->next_broadcast;
     if (n->meas.active && n->meas.due < next)
         next = n->meas.due;
-    if (n->remeasure_at && n->remeasure_at < next)
+    if (n->remeasure_at && !n->meas.active && n->remeasure_at < next)
         next = n->remeasure_at;
     for (i = 0; i < LC_MAX_PEERS; i++)
         if (n->peers[i].used && n->peers[i].expires < next)
@@ -728,7 +753,7 @@ void lc_set_tempo(struct lc_node *n, int32_t mpb, int64_t now)
         return;
     b = lc_timeline_beat(&n->timeline, g);
     tl.mpb = mpb;
-    tl.beat0 = b > n->timeline.beat0 + LC_UBEAT ? b : n->timeline.beat0 + LC_UBEAT;
+    tl.beat0 = b > n->timeline.beat0 + 1 ? b : n->timeline.beat0 + 1;   /* Beats{1}: one micro-beat */
     tl.time0 = g + lc_beats_to_us(tl.beat0 - b, mpb);
     set_timeline(n, &tl);
     changed(n, now);
