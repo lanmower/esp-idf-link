@@ -3,6 +3,11 @@ if("$ENV{IDF_PATH}" STREQUAL "")
     message(FATAL_ERROR "IDF_PATH is not set; source your ESP-IDF export.sh before configuring.")
 endif()
 set(EXTRA_COMPONENT_DIRS "$ENV{IDF_PATH}/examples/common_components/protocol_examples_common")
+# Emulation build (tools/qemu-app-witness.sh): a virtual radio and virtual inputs stand in for
+# Wi-Fi, touch pads and pots. Shipped builds leave TICKER_EMULATION unset and are unaffected.
+if("$ENV{TICKER_EMULATION}" STREQUAL "1")
+    list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_LIST_DIR}/emulation")
+endif()
 # Experiment build (CI workflow_dispatch link_sess_experiment): hook on, Wi-Fi TX/RX wraps.
 # MEMP_STATS follows LINK_MEMP_STATS: 1 forces it on, 0 forces it off; unset keeps the experiment default (on).
 # main keeps LINK_SESS_HOOK defaulting to 0 in Sessions.hpp; production builds set neither variable.

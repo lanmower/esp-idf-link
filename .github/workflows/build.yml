@@ -321,3 +321,30 @@ jobs:
           path: build-qemu-witness/mesh/run
           if-no-files-found: ignore
           retention-days: 14
+
+  # The ticker application itself (main/) on two emulated ESP32s, with a virtual radio over
+  # Ethernet standing in for Wi-Fi (emulation/): election, Link session, the UDP ports, MIDI
+  # UART output, pads, malformed packets, radio loss, host loss and a soak.
+  qemu-app-witness:
+    needs: resolve-idf-image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: QEMU application witness
+        run: |
+          docker run --rm --cap-add NET_ADMIN --cap-add SYS_NICE --device /dev/net/tun \
+            -e QEMU_APP_SOAK=120 -e QEMU_APP_RATE_TOL=0.05 -v "$PWD":/project -w /project \
+            "${{ needs.resolve-idf-image.outputs.image }}" bash tools/qemu-app-witness.sh
+
+      - name: Upload emulation logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-app-witness-${{ github.sha }}
+          path: build-qemu-witness/app/run
+          if-no-files-found: ignore
+          retention-days: 14
