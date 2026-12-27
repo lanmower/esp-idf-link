@@ -2,6 +2,12 @@
 set -e
 
 DEVICE="${1:-}"
+if [ -n "$DEVICE" ] && [ -e "$DEVICE" ]; then
+    DEVICE="$(realpath "$DEVICE")"
+fi
+
+cd "$(dirname "${BASH_SOURCE[0]}")"
+. tools/esptool-run.sh
 
 if [ ! -f "build/bootloader/bootloader.bin" ]; then
     echo "Error: Bootloader binary not found. Run ./build.sh first"
@@ -14,7 +20,7 @@ if [ ! -f "build/partition_table/partition-table.bin" ]; then
 fi
 
 app_offset() {
-    python3.12 - "build/partition_table/partition-table.bin" <<'PY'
+    python3 - "build/partition_table/partition-table.bin" <<'PY'
 import struct, sys
 ENTRY_BYTES, MAGIC, TYPE_APP = 32, 0x50AA, 0
 table = open(sys.argv[1], "rb").read()
@@ -31,7 +37,7 @@ PY
 APP_OFFSET=$(app_offset)
 
 find_device() {
-    for port in /dev/ttyUSB* /dev/ttyACM* /dev/ttyS*; do
+    for port in /dev/ttyUSB* /dev/ttyACM*; do
         if [ -e "$port" ]; then
             echo "$port"
             return 0
@@ -65,11 +71,10 @@ if [ ! -e "$DEVICE" ]; then
     exit 1
 fi
 
+require_esptool5
+
 echo "Flashing to $DEVICE (app partition at $APP_OFFSET)..."
-sudo PYTHONPATH=/home/user/.local/lib/python3.12/site-packages python3.12 /home/user/.local/bin/esptool \
-    --chip esp32 --port "$DEVICE" -b 460800 \
-    --before default-reset --after hard-reset \
-    write-flash --flash-mode dio --flash-size 4MB --flash-freq 40m \
+esptool_on "$DEVICE" write-flash --flash-mode dio --flash-size 4MB --flash-freq 40m \
     0x1000 build/bootloader/bootloader.bin \
     0x8000 build/partition_table/partition-table.bin \
     $APP_OFFSET build/link-idf-example.bin

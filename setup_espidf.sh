@@ -28,9 +28,12 @@ cd $HOME/esp
 
 echo ""
 echo "Cloning ESP-IDF (this may take a while)..."
-git clone --recursive https://github.com/espressif/esp-idf.git
+git clone https://github.com/espressif/esp-idf.git
 
 cd esp-idf
+# The ESP-IDF commit inside the image that Dockerfile pins and CI builds with.
+git checkout 7650d3886e07bd5fce78594fb6c1b147304d50fe
+git submodule update --init --recursive
 
 echo ""
 echo "Installing ESP-IDF tools for ESP32..."
