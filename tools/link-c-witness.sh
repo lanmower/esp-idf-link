@@ -46,7 +46,7 @@ else
   echo "SKIP clang not installed"
 fi
 
-ip="${LINK_C_PAIR_IP:-$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')}"
+ip="${LINK_C_PAIR_IP:-$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' || true)}"
 [ -n "$ip" ] || ip="$(hostname -I | awk '{print $1}')"
 cc -std=c11 -O2 -Wall -Wextra -Werror -I"$lib/include" -o "$out/link_c_peer" \
   "$here/link_c_peer.c" "$lib/link_c.c" "$lib/link_c_clock.c"

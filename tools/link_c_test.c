@@ -45,12 +45,18 @@ static int64_t rnd_range(int64_t lo, int64_t hi)
 /* ---------------------------------------------------------------- wire bytes */
 static uint8_t g_cap[LC_MSG_MAX];                 /* the last discovery datagram sent */
 static uint32_t g_cap_len, g_cap_ip, g_pings;
+static uint8_t g_ping[64];                        /* the last ping sent */
+static uint32_t g_ping_len;
 static int cap_send(void *ctx, uint32_t ip, uint16_t port, const uint8_t *p, uint32_t n)
 {
     (void)ctx;
     (void)port;
     if (n > 8 && memcmp(p, "_link_v\x01", 8) == 0) {
         g_pings++;
+        if (p[8] == 1 && n <= sizeof g_ping) {
+            memcpy(g_ping, p, n);
+            g_ping_len = n;
+        }
         return 0;
     }
     memcpy(g_cap, p, n);
@@ -408,6 +414,228 @@ static void test_fuzz(void)
     check(1, "300000 random and malformed datagrams: no crash or sanitizer report", NULL);
 }
 
+/* ---------------------------------------------------------------- hostile and unlucky input */
+static uint32_t put(uint8_t *b, uint32_t at, uint64_t v, int bytes)
+{
+    while (bytes--)
+        b[at++] = (uint8_t)(v >> (8 * bytes));
+    return at;
+}
+static uint32_t entry(uint8_t *b, uint32_t at, const char *key, uint32_t size)
+{
+    memcpy(b + at, key, 4);
+    return put(b, at + 4, size, 4);
+}
+/* an alive message from a peer 'id' in 'session' whose endpoint is 10.0.0.9:9 */
+#define EVIL_IP 0x0A000009u
+static uint32_t alive(uint8_t *b, const void *id, const void *session, int64_t mpb, int64_t beat0, int64_t time0,
+                      int64_t stamp)
+{
+    uint32_t n = 12;
+    memcpy(b, "_asdp_v\x01\x01\x05\x00\x00", 12);
+    memcpy(b + n, id, 8);
+    n = entry(b, n + 8, "tmln", 24);
+    n = put(b, put(b, put(b, n, (uint64_t)mpb, 8), (uint64_t)beat0, 8), (uint64_t)time0, 8);
+    n = entry(b, n, "sess", 8);
+    memcpy(b + n, session, 8);
+    n = entry(b, n + 8, "stst", 17);
+    n = put(b, put(b, put(b, n, 0, 1), 0, 8), (uint64_t)stamp, 8);
+    n = entry(b, n, "mep4", 6);
+    return put(b, put(b, n, EVIL_IP, 4), 9, 2);
+}
+/* answer the last ping with ghost time gt */
+static uint32_t pong_to(uint8_t *b, const void *session, int64_t gt)
+{
+    uint32_t n = 9;
+    memcpy(b, "_link_v\x01\x02", 9);
+    n = entry(b, n, "sess", 8);
+    memcpy(b + n, session, 8);
+    n = put(b, entry(b, n + 8, "__gt", 8), (uint64_t)gt, 8);
+    memcpy(b + n, g_ping + 9, g_ping_len - 9);
+    return n + g_ping_len - 9;
+}
+
+static void hostile_node(struct lc_node *n)
+{
+    lc_init(n, 0x0A000001u, 1000, cap_send, NULL, 3, 500000);
+    lc_enable_start_stop_sync(n, 1);
+    lc_enable(n, 1, 1000);
+}
+/* a ping from 10.0.0.9, which a peer must send before it can be in our session */
+static void ping_us(struct lc_node *n, int64_t now)
+{
+    lc_receive(n, now, EVIL_IP, 9, (const uint8_t *)"_link_v\x01\x01", 9);
+}
+
+static void test_hostile(void)
+{
+    static struct lc_node n, o;
+    uint8_t m[256], sess[8];
+    uint32_t len;
+    int64_t t, big = (int64_t)1 << 52;
+
+    hostile_node(&n);
+    ping_us(&n, 1500);
+    len = alive(m, "ATTACKER", n.session, 500000, 0, 0, INT64_MAX);
+    lc_receive(&n, 2000, EVIL_IP, 9, m, len);
+    lc_set_playing(&n, 1, 0, 3000000);
+    check(n.startstop.stamp < big && lc_playing(&n),
+          "a start / stop stamp past 2^52 is dropped, as by official Link", "session stamp %lld",
+          (long long)n.startstop.stamp);
+
+    /* a measurement whose pongs never yield a data point must end */
+    hostile_node(&n);
+    len = alive(m, "EVILPEER", "EVILPEER", 500000, 0, 0, 0);
+    g_pings = 0;
+    lc_receive(&n, 2000, EVIL_IP, 9, m, len);
+    {
+        uint32_t answered = 0;
+        for (t = 3000; t < 4000000; t += 1000) {
+            lc_poll(&n, t);
+            if (n.meas.active && g_pings > answered) {
+                uint8_t q[128];
+                answered = g_pings;
+                lc_receive(&n, t, EVIL_IP, 9, q, pong_to(q, "EVILPEER", 0));
+            }
+        }
+    }
+    check(!n.meas.active && g_pings <= LC_MEAS_PONGS + 1, "pongs with ghost time 0 end the measurement",
+          "%u pings", g_pings);
+
+    /* a measurement in flight when our session's is due: lc_poll must not ask to run again at once */
+    hostile_node(&n);
+    len = alive(m, "SILENTPR", "SILENTPR", 500000, 0, 0, 0);
+    lc_receive(&n, 2000, EVIL_IP, 9, m, len);
+    n.remeasure_at = 3000;
+    {
+        int spins = 0;
+        for (t = 4000; t < 6000000 && spins < 100;) {
+            int64_t next = lc_poll(&n, t);
+            if (next <= t) {
+                spins++;
+                t++;
+            } else {
+                t = next;
+            }
+        }
+        check(spins < 10, "lc_poll keeps sleeping while a measurement holds back a re-measurement", "%d", spins);
+    }
+
+    /* a new silent session every second must not starve the re-measurement of our own */
+    hostile_node(&n);
+    n.remeasure_at = 5000000;
+    memcpy(sess, n.session, 8);
+    ping_us(&n, 1500);
+    {
+        int own = 0, k = 0;
+        for (t = 3000; t < 40000000; t += 1000) {
+            if (t % 1000000 == 3000) {
+                char id[16];
+                len = alive(m, "MYFRIEND", sess, 500000, 0, 0, 0);
+                lc_receive(&n, t, EVIL_IP, 9, m, len);
+                snprintf(id, sizeof id, "S%07d", k++);
+                len = alive(m, id, id, 500000, 0, 0, 0);
+                lc_receive(&n, t, EVIL_IP, 9, m, len);
+            }
+            lc_poll(&n, t);
+            own += n.meas.active && memcmp(n.meas.session, n.session, 8) == 0;
+        }
+        check(own > 0, "our session is re-measured while new sessions keep appearing", "%d ms of it", own);
+    }
+
+    /* tempo steps move the beat origin as official Link: by the beats elapsed, one micro-beat at least */
+    hostile_node(&n);
+    {
+        int i;
+        int64_t b0;
+        lc_set_tempo(&n, 499000, 10000000);
+        b0 = n.timeline.beat0;
+        for (i = 1; i <= 100; i++)
+            lc_set_tempo(&n, 499000 - i, 10000000 + i * 1000);
+        check(n.timeline.beat0 - b0 < LC_UBEAT, "100 tempo steps in 100 ms: the beat origin follows the beat",
+              "+%lld micro-beats", (long long)(n.timeline.beat0 - b0));
+    }
+    check(lc_mpb_from_bpm_milli(1) > 0 && lc_mpb_from_bpm_milli(27) > 0, "tempo conversion near 0 BPM stays positive",
+          "%d", lc_mpb_from_bpm_milli(1));
+
+    /* a session with absurd beats must not be carried into the one we found after it */
+    hostile_node(&n);
+    ping_us(&n, 1500);
+    len = alive(m, "ATTACKER", n.session, 60060, big, -big, 0);
+    lc_receive(&n, 2000, EVIL_IP, 9, m, len);
+    memcpy(m + 8, "\x03", 1);                          /* ByeBye */
+    lc_receive(&n, 3000, EVIL_IP, 9, m, 20);
+    lc_poll(&n, 100000);
+    lc_init(&o, 0x0A000002u, 2000, cap_send, NULL, 5, 500000);
+    lc_enable(&o, 1, 1000);
+    {
+        uint8_t c[LC_MSG_MAX];
+        uint32_t cl = g_cap_len;
+        memcpy(c, g_cap, cl);
+        lc_receive(&o, 2000, 0x0A000001u, 1000, c, cl);
+    }
+    check(n.timeline.beat0 < big && o.peers[0].used, "after a session with absurd beats, peers accept ours",
+          "beat origin %lld", (long long)n.timeline.beat0);
+}
+
+/* a phone restarting Link founds a new session each time: the table of other sessions must not fill for good */
+static void test_session_table(void)
+{
+    int i;
+    sim_reset();
+    sim_add(0, 600000);                          /* the oldest session, out of range at first */
+    sim_add(1111, 500000);
+    sim_add(2222, 500000);
+    sim_add(3333, 500000);                       /* the phone */
+    g_nodes[0].island = 1;
+    lc_enable(&g_nodes[0].n, 1, host(0));
+    sim_run(5000000);
+    lc_enable(&g_nodes[1].n, 1, host(1));
+    sim_run(g_now + 1000000);
+    lc_enable(&g_nodes[2].n, 1, host(2));
+    sim_run(g_now + 1000000);
+    for (i = 0; i < LC_MAX_SESSIONS + 2; i++) {
+        lc_enable(&g_nodes[3].n, 1, host(3));
+        sim_run(g_now + 2000000);
+        lc_enable(&g_nodes[3].n, 0, host(3));
+        sim_run(g_now + 2000000);
+    }
+    g_nodes[0].island = 0;
+    sim_run(g_now + 5000000);
+    check(memcmp(g_nodes[1].n.session, g_nodes[0].n.session, 8) == 0 &&
+              memcmp(g_nodes[2].n.session, g_nodes[0].n.session, 8) == 0,
+          "an older session is still found after many short-lived ones", "%u peers", lc_peers(&g_nodes[0].n));
+}
+
+/* the founder reboots and comes back with the same seed (its MAC), even at the same microsecond */
+static void test_reboot(void)
+{
+    uint8_t first[8];
+    int64_t before;
+    sim_reset();
+    sim_add(0, 500000);
+    sim_add(555555, 500000);
+    lc_enable(&g_nodes[0].n, 1, host(0));
+    memcpy(first, g_nodes[0].n.id, 8);
+    sim_run(1000000);
+    lc_enable(&g_nodes[1].n, 1, host(1));
+    sim_run(70000000);
+    g_nodes[0].offset = -g_now;                  /* its clock restarts */
+    lc_init(&g_nodes[0].n, 0x0A000010u, 40000, sim_send, &g_nodes[0], 0x1234u, 500000);
+    lc_enable(&g_nodes[0].n, 1, host(0));
+    g_nodes[0].next_poll = 0;
+    check(memcmp(first, g_nodes[0].n.id, 8) == 0, "(the reboot repeats the node id)", NULL);
+    before = lc_beat_at(&g_nodes[1].n, host(1));
+    sim_run(g_now + 5000000);
+    check(same_session() && lc_peers(&g_nodes[0].n) == 1 && phase_spread_us() < 300 &&
+              llabs(lc_beat_at(&g_nodes[1].n, host(1)) - before - 10 * LC_UBEAT) < 1000,
+          "a rebooted founder joins the running session, whose beat does not move", "spread %.1f us",
+          phase_spread_us());
+    lc_init(&g_nodes[0].n, 0x0A000010u, 40000, sim_send, &g_nodes[0], 0x1234u, 500000);
+    lc_enable(&g_nodes[0].n, 1, host(0));
+    check(memcmp(first, g_nodes[0].n.id, 8) != 0, "the same seed at another time gives another node id", NULL);
+}
+
 /* ---------------------------------------------------------------- MIDI clock */
 static int64_t exact_pulse(const struct lc_timeline *tl, int64_t k)   /* long double reference */
 {
@@ -606,6 +834,9 @@ int main(void)
     test_loss();
     test_startstop();
     test_fuzz();
+    test_hostile();
+    test_session_table();
+    test_reboot();
     test_clock();
     printf("sizeof(struct lc_node) = %u B, sizeof(struct lc_clock) = %u B\n", (unsigned)sizeof(struct lc_node),
            (unsigned)sizeof(struct lc_clock));
