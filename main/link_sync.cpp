@@ -749,7 +749,7 @@ static void link_diag_task_run(void*) {
 static void link_diag_request(int peers, double tempo, double beat) {
     s_diag_snapshot = LinkDiagSnapshot{peers, tempo, beat};
     if (s_diag_task == nullptr) {
-        xTaskCreate(link_diag_task_run, "link_diag", 4096, nullptr, 2, &s_diag_task);
+        xTaskCreate(link_diag_task_run, "link_diag", 4096, nullptr, kLogTaskPriority, &s_diag_task);
     }
     xTaskNotifyGive(s_diag_task);
 }

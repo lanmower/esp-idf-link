@@ -2,6 +2,7 @@
 #define WIFI_CONFIG_H
 
 #include <cstddef>
+#include "sdkconfig.h"
 #include <esp_err.h>
 #include <esp_wifi.h>
 #include <stdbool.h>
@@ -9,7 +10,11 @@
 
 constexpr std::size_t kMacLen = 6;
 
+#ifdef CONFIG_TICKER_NO_TEARDOWN_ROLE_SWITCH
+#define WIFI_NO_TEARDOWN_ROLE_SWITCH 1
+#else
 #define WIFI_NO_TEARDOWN_ROLE_SWITCH 0
+#endif
 
 #define LINK_MCAST_OCTET_A 224
 #define LINK_MCAST_OCTET_B 76

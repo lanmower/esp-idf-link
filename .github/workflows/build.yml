@@ -147,6 +147,41 @@ jobs:
           echo "Failed to push binaries after retries"
           exit 1
 
+  build-options:
+    needs: resolve-idf-image
+    runs-on: ubuntu-24.04
+    container:
+      image: ${{ needs.resolve-idf-image.outputs.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        option: [TICKER_NO_TEARDOWN_ROLE_SWITCH, TICKER_LOG_TASKS_BELOW_LINK]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Build with ${{ matrix.option }}
+        shell: bash
+        run: |
+          . /opt/esp/idf/export.sh
+          echo "CONFIG_${{ matrix.option }}=y" > sdkconfig.option
+          idf.py -B build-option -D SDKCONFIG=build-option/sdkconfig \
+            -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.option" build
+          grep -q "^CONFIG_${{ matrix.option }}=y" build-option/sdkconfig
+          mkdir -p flash-bundle/build/bootloader flash-bundle/build/partition_table
+          cp build-option/link-idf-example.bin                 flash-bundle/build/link-idf-example.bin
+          cp build-option/bootloader/bootloader.bin            flash-bundle/build/bootloader/bootloader.bin
+          cp build-option/partition_table/partition-table.bin  flash-bundle/build/partition_table/partition-table.bin
+
+      - name: Upload flash bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: ticker-firmware-${{ github.sha }}-${{ matrix.option }}
+          path: flash-bundle
+          if-no-files-found: error
+          retention-days: 90
+
   host-witness:
     runs-on: ubuntu-24.04
     steps:
@@ -219,6 +254,12 @@ jobs:
 
       - name: Network MIDI witness
         run: bash tools/network-midi-witness.sh
+
+      - name: No-teardown flag reachability
+        run: python3 tools/flag_reachability.py main/wifi_config.cpp
+
+      - name: Mesh telemetry sampler self-test
+        run: python3 -I tools/mesh-telemetry-sampler.py --self-test
 
       # components/link-c: unit + simulated-network + clock tests (ASan/UBSan), clang -Weverything
       # for rv32imc, and the library beside a desktop build of official Link on this runner.

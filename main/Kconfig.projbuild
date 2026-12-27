@@ -1,0 +1,19 @@
+menu "Ticker options"
+
+    config TICKER_NO_TEARDOWN_ROLE_SWITCH
+        bool "Change Wi-Fi role without destroying netifs (unproven on a device)"
+        default n
+        help
+            Builds WIFI_NO_TEARDOWN_ROLE_SWITCH=1: both netifs are created once, Wi-Fi
+            stays in APSTA and a role change parks one netif and activates the other.
+            Run it only under the pre-registered plan in docs/netif-redesign-plan.md.
+
+    config TICKER_LOG_TASKS_BELOW_LINK
+        bool "Run log_drain and link_diag below the Link task (unproven on a device)"
+        default n
+        help
+            Priority 1 instead of 2, so neither task is time-sliced with the Link task.
+            Candidate for the phase-lock drift seen at 174 BPM; see
+            docs/PENDING_VALIDATION.md for the measurement that decides it.
+
+endmenu
