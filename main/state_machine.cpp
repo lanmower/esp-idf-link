@@ -8,12 +8,14 @@ static const uint64_t DOUBLE_TAP_WINDOW_US = 300000;
 
 static const uint64_t TAP_SETTLE_US = 40000;
 
+static const uint64_t CHORD_WINDOW_US = 150000;
+
 static uint64_t s_tap_stamp_us[NUM_TOUCH_PADS]   = {0, 0, 0, 0};
 static bool     s_tap_pending[NUM_TOUCH_PADS]    = {false, false, false, false};
 static bool     s_was_held[NUM_TOUCH_PADS]       = {false, false, false, false};
 static bool     s_double_held_by[NUM_TOUCH_PADS] = {false, false, false, false};
-static bool     s_start_pending = false;
-static uint64_t s_start_pressed_us = 0;
+static bool     s_start_retractable = false;
+static uint64_t s_start_us = 0;
 
 void process_state_event(const InputEvent& event,
                          const ableton::Link::SessionState& link_state,
@@ -62,7 +64,7 @@ void process_state_event(const InputEvent& event,
             s_tap_pending[i] = false;
             s_double_held_by[i] = false;
         }
-        s_start_pending = false;
+        s_start_retractable = false;
         g_bassEngine.setDoubleHeld(-1);
         g_bassEngine.process(link_state, link_time, event.timestamp_us);
         return;
@@ -80,13 +82,15 @@ void process_state_event(const InputEvent& event,
                                    (event.timestamp_us - s_tap_stamp_us[i]) <= DOUBLE_TAP_WINDOW_US;
             s_tap_pending[i] = !doubleTap;
             s_tap_stamp_us[i] = event.timestamp_us;
-            s_start_pending = true;
-            s_start_pressed_us = event.timestamp_us;
+            if (!g_bassEngine.isActive()) {
+                s_start_retractable = true;
+                s_start_us = event.timestamp_us;
+            }
             if (doubleTap) {
                 s_double_held_by[i] = true;
-                g_bassEngine.setDoubleHeld(i, false);
+                g_bassEngine.setDoubleHeld(i);
             } else {
-                g_bassEngine.selectSingle(i, false);
+                g_bassEngine.selectSingle(i);
             }
         } else if (released && s_double_held_by[i]) {
             s_double_held_by[i] = false;
@@ -94,12 +98,12 @@ void process_state_event(const InputEvent& event,
         }
     }
 
-    if (s_start_pending) {
-        if (raw_count >= 2) {
-            s_start_pending = false;
-        } else if (raw_count == 0 || event.timestamp_us - s_start_pressed_us >= TAP_SETTLE_US) {
-            s_start_pending = false;
-            g_bassEngine.start();
+    if (s_start_retractable) {
+        if (event.timestamp_us - s_start_us > CHORD_WINDOW_US || (raw_count == 0 && held_count == 0)) {
+            s_start_retractable = false;
+        } else if (raw_count >= 2) {
+            s_start_retractable = false;
+            g_bassEngine.stop();
         }
     }
 

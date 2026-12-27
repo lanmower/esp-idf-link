@@ -3,6 +3,10 @@
 CLAUDE.md starts with @AGENTS.md; durable facts live here, not in code — don't extend CLAUDE.md.
 Compacted 2026-11-05; join-hold 2026-12-16; Link 5.0b4 + link-c 2026-12-23 (link-esp, link-c READMEs).
 
+## Latency rule (owner 2026-12-27: "Latency is not an option ever")
+
+No change may add latency or slow any response: pads, pots, sequencer start, MIDI out, network. To tell gestures apart, act at once and retract afterwards, never wait and then act. tools/device-sim-witness.sh asserts that a tap's first note leaves on the press.
+
 ## Mesh with ../aloopprime: paired invariants (change BOTH or the mesh splits)
 
 |Invariant|esp-idf-link|aloopprime|
@@ -129,7 +133,7 @@ Witnesses run in CI host-witness (build.yml): phrase-predictability-witness.sh/.
 
 ## Bass sequencer residue (readme.md has the pad table and operation)
 
-main/bass_engine.cpp 12 ticks/sixteenth (48/beat) on Link beat. A recorded loop window reverted at the very turnaround it should apply (loop never shortened), hence LIVE read. Fill copies no rhythm (unheld steps follow it); fill/unfill taps don't start the sequencer (start waits for release or 40 ms with one pad; pads landing further apart still start it). A backward beat step of up to 2 ticks holds (Link clock correction), more resynchronises. Touch expiry kTouchHoldUs=250000 on the input clock; a released touch's last value is the fallback FOREVER, across all passes. Two/three pads held: both dial settings record for the whole tap.
+main/bass_engine.cpp 12 ticks/sixteenth (48/beat) on Link beat. A recorded loop window reverted at the very turnaround it should apply (loop never shortened), hence LIVE read. Fill copies no rhythm (unheld steps follow it); fill/unfill taps don't start the sequencer (a tap starts on the press; a second pad within CHORD_WINDOW_US 150 ms of a press that started it stops it again, so a short note can sound). A backward beat step of up to 2 ticks holds (Link clock correction), more resynchronises. Touch expiry kTouchHoldUs=250000 on the input clock; a released touch's last value is the fallback FOREVER, across all passes. Two/three pads held: both dial settings record for the whole tap.
 
 ## Wi-Fi station limit
 

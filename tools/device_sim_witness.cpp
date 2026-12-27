@@ -99,7 +99,6 @@ struct Oracle {
         if (m[0] == MIDI_STOP) awaitingDownbeat = false;
         if (kind == 0x90 && m.size() == 3 && m[2] > 0) {
             ++noteOns;
-            if (mode == MODE_FILL_WHILE_STOPPED) fail("fill-started-sequencer", "note %d sounded", m[1]);
             sounding.insert(m[1]);
             if (sounding.size() > 24) fail("note-pileup", "%zu notes sounding", sounding.size());
         }
@@ -203,6 +202,81 @@ uint32_t checkPotExtremes() {
     return failures;
 }
 
+uint32_t checkGestureStart() {
+    uint32_t failures = 0;
+    Device device;
+    device.boot();
+    auto state = g_link->captureAppSessionState();
+    InputEvent event{};
+    auto drain = [&] { for (int i = 0; i < 4000; ++i) midi_bulk_pump(); };
+    auto call = [&](unsigned pads) {
+        event.timestamp_us = g_sim_now_us;
+        for (int i = 0; i < NUM_TOUCH_PADS; ++i) event.pad_held[i] = (pads >> i) & 1u;
+        process_state_event(event, state, std::chrono::microseconds(g_sim_now_us));
+    };
+    auto hold = [&](unsigned pads, int64_t durationUs) {
+        for (const int64_t end = g_sim_now_us + durationUs; g_sim_now_us < end;) {
+            g_sim_now_us = std::min<int64_t>(end, g_sim_now_us + 2000);
+            call(pads);
+        }
+    };
+    auto idle = [&] {
+        hold(0, 400000);
+        g_bassEngine.stop();
+        drain();
+        state.forceBeatAtTime(0.0, std::chrono::microseconds(g_sim_now_us), LINK_QUANTUM);
+    };
+    auto noteCount = [&](size_t from, uint8_t kind) {
+        uint32_t count = 0;
+        for (size_t i = from; i + 2 < g_sim_uart.size(); ++i) {
+            if ((g_sim_uart[i].byte & 0xF0) == kind && (kind != 0x90 || g_sim_uart[i + 2].byte > 0)) ++count;
+        }
+        return count;
+    };
+    auto expect = [&](bool ok, const char* what, long detail) {
+        if (ok) return;
+        std::printf("FAIL gesture: %s (%ld)\n", what, detail);
+        ++failures;
+    };
+
+    for (int pad = 0; pad < NUM_TOUCH_PADS; ++pad) {
+        idle();
+        const size_t from = g_sim_uart.size();
+        call(1u << pad);
+        const bool active = g_bassEngine.isActive();
+        drain();
+        expect(active, "a single tap does not start the sequencer on the press", pad);
+        expect(noteCount(from, 0x90) > 0, "the first note of a single tap is not sent on the press", pad);
+    }
+    for (long gapUs : {0L, 2000L, 30000L, 60000L, 140000L}) {
+        idle();
+        const size_t from = g_sim_uart.size();
+        if (gapUs > 0) {
+            call(1u);
+            hold(1u, gapUs - 2000);
+            g_sim_now_us += 2000;
+        }
+        call(3u);
+        expect(!g_bassEngine.isActive(), "a two-pad fill leaves the sequencer running, pads apart us", gapUs);
+        drain();
+        const size_t landed = g_sim_uart.size();
+        hold(3u, 1000000);
+        hold(0, 1000000);
+        drain();
+        expect(!g_bassEngine.isActive(), "the sequencer runs after a fill is released, pads apart us", gapUs);
+        expect(noteCount(landed, 0x90) == 0, "notes keep sounding after the second pad lands, pads apart us", gapUs);
+        expect(noteCount(from, 0x90) == noteCount(from, 0x80), "a retracted start leaves a note on, pads apart us",
+               gapUs);
+    }
+    idle();
+    call(1u);
+    hold(1u, 500000);
+    hold(3u, 200000);
+    hold(0, 100000);
+    expect(g_bassEngine.isActive(), "a fill added to a sequencer started earlier stops it", 500000);
+    return failures;
+}
+
 void runSeed(uint32_t seed) {
     std::mt19937 rng(seed);
     auto uniform = [&](int64_t lo, int64_t hi) { return lo + (int64_t)(rng() % (uint64_t)(hi - lo + 1)); };
@@ -281,8 +355,19 @@ void runSeed(uint32_t seed) {
 
         device.wake();
         oracle.consume();
+        if (oracle.mode == MODE_FILL_WHILE_STOPPED && g_bassEngine.isActive()) {
+            int held = 0;
+            for (int i = 0; i < NUM_TOUCH_PADS; ++i) held += device.input.pad_held[i] ? 1 : 0;
+            if (held >= 2) oracle.fail("chord-left-running", "%d pads held and the sequencer runs", held);
+        }
     }
 
+    if (oracle.mode == MODE_FILL_WHILE_STOPPED) {
+        if (g_bassEngine.isActive()) oracle.fail("chord-left-running", "%s", "running after the last chord");
+        for (int i = 0; i < 4000; ++i) midi_bulk_pump();
+        oracle.consume();
+        if (!oracle.sounding.empty()) oracle.fail("fill-stuck-note", "%zu notes left on", oracle.sounding.size());
+    }
     g_bassEngine.stop();
     for (int i = 0; i < 4000; ++i) { g_sim_now_us += 250; midi_bulk_pump(); }
     oracle.consume();
@@ -346,9 +431,10 @@ int main(int argc, char** argv) {
     }
     for (auto& child : running) reap(child);
     while (wait(nullptr) > 0) {}
+    const uint32_t gestureFailures = checkGestureStart();
     std::printf("device sim: %u seeds, %u failed, %llu F8, %llu Start/Continue, %llu note-on\n", seeds, failedSeeds,
                 (unsigned long long)clocks, (unsigned long long)starts, (unsigned long long)noteOns);
     const bool covered = seeds < MODE_COUNT || (clocks > 0 && starts > 0 && noteOns > 0);
-    std::printf("DEVICE SIM WITNESS: %s\n", failedSeeds == 0 && potFailures == 0 && covered ? "PASS" : "FAIL");
-    return failedSeeds == 0 && potFailures == 0 && covered ? 0 : 1;
+    std::printf("DEVICE SIM WITNESS: %s\n", failedSeeds == 0 && potFailures == 0 && gestureFailures == 0 && covered ? "PASS" : "FAIL");
+    return failedSeeds == 0 && potFailures == 0 && gestureFailures == 0 && covered ? 0 : 1;
 }

@@ -927,7 +927,7 @@ void handle_link_sync(bool& was_connected, int64_t& start_wait_time, bool& force
         was_connected = is_connected;
     }
 
-    const double sessionBeat = quantumInfo.sessionBeat;
+    const double sessionBeat = state.beatAtTime(time, LINK_QUANTUM);
     const bool crossedPhraseBoundary = quantumInfo.crossedPhraseBoundary;
 
     const bool clockEnabled = is_connected || force_start;

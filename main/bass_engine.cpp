@@ -90,15 +90,15 @@ int BassEngine::settingFor(int dial) const {
     return ctl::controlIndex(false, m_activeSingle, dial);
 }
 
-void BassEngine::selectSingle(int pad, bool startPlaying) {
+void BassEngine::selectSingle(int pad) {
     if (pad < 0 || pad >= ctl::kPadCount) return;
     m_activeSingle = pad;
-    if (startPlaying) start();
+    m_active = true;
 }
 
-void BassEngine::setDoubleHeld(int pad, bool startPlaying) {
+void BassEngine::setDoubleHeld(int pad) {
     m_doubleHeld = (pad >= 0 && pad < ctl::kPadCount) ? pad : -1;
-    if (m_doubleHeld >= 0 && startPlaying) start();
+    if (m_doubleHeld >= 0) m_active = true;
 }
 
 void BassEngine::setDial(int dial, float v01, uint64_t nowUs) {

@@ -10,10 +10,9 @@ class BassEngine {
 public:
     BassEngine();
 
-    void selectSingle(int pad, bool startPlaying = true);
+    void selectSingle(int pad);
 
-    void setDoubleHeld(int pad, bool startPlaying = true);
-    void start() { m_active = true; }
+    void setDoubleHeld(int pad);
     int  doubleHeld() const { return m_doubleHeld; }
     int  activeSingle() const { return m_activeSingle; }
 
