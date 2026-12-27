@@ -20,6 +20,7 @@
 #include "link_origin_guard.h"
 #include "io_helpers.h"
 #include "live_pot_status.h"
+#include "status_request_guard.h"
 
 extern const uint8_t MIDI_USER_CHANNEL_MIN;
 extern const uint8_t MIDI_USER_CHANNEL_MAX;
@@ -191,6 +192,7 @@ static void status_responder_task(void*) {
         socklen_t sl = sizeof src;
         int n = recvfrom(rs, req, sizeof req, 0, (struct sockaddr*)&src, &sl);
         if (n < 0) continue;
+        if (!status_request_answerable(ntohs(src.sin_port), LINK_STATUS_PORT)) continue;
         if (n == 3 && memcmp(req, "WTL", 3) == 0) {
             const int wlen = wifi_timeline_json(s_wtl_reply, sizeof s_wtl_reply);
             sendto(rs, s_wtl_reply, wlen > 0 ? (size_t)wlen : 0, 0, (struct sockaddr*)&src, sl);
@@ -286,7 +288,7 @@ static void tempo_listener_task(void*) {
                 int64_t quantumUb;
                 memcpy(&beat0us,  buf + 12, 8);
                 memcpy(&quantumUb, buf + 20, 8);
-                if (quantumUb > 0) {
+                if (ltmpPhaseUsable(beat0us, quantumUb)) {
                     quantum = (double)quantumUb / MICROBEATS_PER_BEAT;
                     hasPhase = true;
                 }

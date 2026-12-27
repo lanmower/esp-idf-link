@@ -70,3 +70,11 @@ inline LtmpRequest ltmpTakeSnapshot(LtmpRequest& r, LtmpGate& gate) {
     gate.unlock();
     return snap;
 }
+
+constexpr int64_t LTMP_MAX_ABS_BEAT0_US = 1000000000000000;
+constexpr int64_t LTMP_MAX_QUANTUM_UB   = 4096000000;
+
+inline bool ltmpPhaseUsable(int64_t beat0Us, int64_t quantumUb) {
+    return quantumUb > 0 && quantumUb <= LTMP_MAX_QUANTUM_UB
+        && beat0Us >= -LTMP_MAX_ABS_BEAT0_US && beat0Us <= LTMP_MAX_ABS_BEAT0_US;
+}

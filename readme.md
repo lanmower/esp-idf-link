@@ -118,9 +118,9 @@ as a beat message.
 |-------|-----------------------|------------------------------------------------------------------------------|---------------------------------|
 | 20808 | Link peers            | Ableton Link discovery                                                       | `main/wifi_config.h`            |
 | 20810 | ESP -> group          | `LCLK` clock: 4-byte tag + int64 Link micros. 50 Hz while a status subscriber is active, 1 Hz idle | `LINK_PHASE_PORT`, `broadcast_link_clock` |
-| 20811 | group or unicast -> ESP | `LTMP` tempo/phase request, `LRST` session reset. Bound on any address, joins the group | `LINK_TEMPO_PORT`, `tempo_listener_task` |
+| 20811 | group or unicast -> ESP | `LTMP` tempo/phase request, `LRST` session reset. Bound on any address, joins the group. The phase part of a 28-byte `LTMP` is used only with a quantum above 0 and at most 4096 beats and a beat0 within 1e15 us of zero | `LINK_TEMPO_PORT`, `tempo_listener_task` |
 | 20812 | ESP -> group          | `TTMP` beat origin, 28 bytes: `TTMP` + 3 little-endian int64 (micros per beat, beat origin in microbeats, time origin micros). Nothing replies. 10 Hz while subscribed, 5 s idle. Subscribed by a datagram to 20813 or 20811 within 15 s; a datagram to 20812 does not subscribe | `LINK_TTMP_PORT`, `broadcast_ticker_timeline` |
-| 20813 | unicast request/reply | Status: send any datagram of 1 to 64 bytes, get one JSON line back to the sender (`link`, `peers`, `bpm`, `playing`, `beat`, `phase`, `quantum`, `ap`, `link_stack_free` (bytes never used on the Link task stack), `metro`, `pot0`, `pot1`) | `LINK_STATUS_PORT`, `status_responder_task` |
+| 20813 | unicast request/reply | Status: send any datagram of 1 to 64 bytes from any source port but 20813, get one JSON line back to the sender (`link`, `peers`, `bpm`, `playing`, `beat`, `phase`, `quantum`, `ap`, `link_stack_free` (bytes never used on the Link task stack), `metro`, `pot0`, `pot1`) | `LINK_STATUS_PORT`, `status_responder_task` |
 | 34999 | ESP -> `g_link_send_dst_ip` | TX probe (diagnostic, rate limited)                                    | `TX_PROBE_PORT`, `main/wifi_config.cpp` |
 
 - A status request also marks a telemetry subscriber for 15 s, which raises

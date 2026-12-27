@@ -25,6 +25,8 @@
 #include "freertos/queue.h"
 #include <stdio.h>
 #include "freertos/semphr.h"
+#include "ap_sta_table.h"
+#include "link_announce_walk.h"
 #include "link_peer_endpoint_guard.h"
 #include "main.h"
 #include "ticker_join.h"
@@ -105,12 +107,11 @@ static bool ap_has_associated_stations() {
 }
 
 #define MAX_AP_STA_IPS 8
-static const uint32_t AP_STA_IP_SLOT_EMPTY = 0;
-static volatile uint32_t g_ap_sta_ips[MAX_AP_STA_IPS] = {0};
+static ApStaTable<MAX_AP_STA_IPS> g_ap_stas;
+static const uint32_t AP_STA_IP_SLOT_EMPTY = ApStaTable<MAX_AP_STA_IPS>::kEmpty;
 
 static void remember_ap_sta_ip(uint32_t ip) {
-    for (int i = 0; i < MAX_AP_STA_IPS; i++) if (g_ap_sta_ips[i] == ip) return;
-    for (int i = 0; i < MAX_AP_STA_IPS; i++) if (g_ap_sta_ips[i] == AP_STA_IP_SLOT_EMPTY) { g_ap_sta_ips[i] = ip; return; }
+    g_ap_stas.remember(ip);
 }
 
 static esp_netif_t* g_sta_netif = NULL;
@@ -189,9 +190,7 @@ static void wifi_event_handler(void* arg, esp_event_base_t base,
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STADISCONNECTED) {
         wifi_event_ap_stadisconnected_t* ev = (wifi_event_ap_stadisconnected_t*)data;
         if (g_ap_client_count > 0) g_ap_client_count = g_ap_client_count - 1;
-        if (g_ap_client_count == 0) {
-            for (int i = 0; i < MAX_AP_STA_IPS; i++) g_ap_sta_ips[i] = AP_STA_IP_SLOT_EMPTY;
-        }
+        if (g_ap_client_count == 0) g_ap_stas.clear();
         ESP_LOGI(TAG, "Client left: " MACSTR " (clients=%d)", MAC2STR(ev->mac), g_ap_client_count);
     } else if (base == IP_EVENT && id == IP_EVENT_AP_STAIPASSIGNED) {
         ip_event_ap_staipassigned_t* ev = (ip_event_ap_staipassigned_t*)data;
@@ -453,7 +452,7 @@ esp_err_t wifi_start_link_ap(const char* ssid) {
 
     g_ap_active = true;
     g_ap_client_count = 0;
-    for (int i = 0; i < MAX_AP_STA_IPS; i++) g_ap_sta_ips[i] = AP_STA_IP_SLOT_EMPTY;
+    g_ap_stas.clear();
     ESP_LOGI(TAG, "Link AP '%s' on ch6, 192.168.4.1, max 8 clients", ssid);
     igmp_join_link(ap);
     return ESP_OK;
@@ -554,26 +553,15 @@ static bool has_link_magic(const uint8_t* d, unsigned len)
 
 static void capture_announce_fields(const uint8_t* d, unsigned len)
 {
-    unsigned off = 20;
-    while (off + 8 <= len) {
-        const uint32_t key = ((uint32_t)d[off] << 24) | ((uint32_t)d[off + 1] << 16) |
-                             ((uint32_t)d[off + 2] << 8) | (uint32_t)d[off + 3];
-        const uint32_t esize = ((uint32_t)d[off + 4] << 24) | ((uint32_t)d[off + 5] << 16) |
-                               ((uint32_t)d[off + 6] << 8) | (uint32_t)d[off + 7];
-        if (off + 8 + esize > len) return;
-        const uint8_t* v = d + off + 8;
+    link_announce_each_entry(d, len, [](uint32_t key, const uint8_t* v, uint32_t esize) {
         if (key == 0x73657373u && esize >= 8) {
-            g_link_peer_sess_hi = ((uint32_t)v[0] << 24) | ((uint32_t)v[1] << 16) |
-                                  ((uint32_t)v[2] << 8) | (uint32_t)v[3];
-            g_link_peer_sess_lo = ((uint32_t)v[4] << 24) | ((uint32_t)v[5] << 16) |
-                                  ((uint32_t)v[6] << 8) | (uint32_t)v[7];
+            g_link_peer_sess_hi = link_announce_be32(v);
+            g_link_peer_sess_lo = link_announce_be32(v + 4);
         } else if (key == 0x6d657034u && esize >= 6) {
-            g_link_peer_mep_ip = ((uint32_t)v[0] << 24) | ((uint32_t)v[1] << 16) |
-                                 ((uint32_t)v[2] << 8) | (uint32_t)v[3];
+            g_link_peer_mep_ip = link_announce_be32(v);
             g_link_peer_mep_port = ((uint32_t)v[4] << 8) | (uint32_t)v[5];
         }
-        off = off + 8 + esize;
-    }
+    });
 }
 
 static bool link_peer_endpoint_on_sta_subnet(uint32_t mepIp, uint32_t* subnetHost, uint32_t* maskHost)
@@ -1291,18 +1279,11 @@ extern "C" void wifi_link_multicast_forward(const uint8_t* data, unsigned len, u
                  ((unsigned)data[10] << 8) | (unsigned)data[11],
                  (unsigned long long)((ident >> 32) & 0xffffffffu),
                  (unsigned long long)(ident & 0xffffffffu), len);
-        unsigned off = 20;
-        while (off + 8 <= len) {
-            const uint32_t key = ((uint32_t)data[off] << 24) | ((uint32_t)data[off + 1] << 16) |
-                                 ((uint32_t)data[off + 2] << 8) | (uint32_t)data[off + 3];
-            const uint32_t esize = ((uint32_t)data[off + 4] << 24) |
-                                   ((uint32_t)data[off + 5] << 16) |
-                                   ((uint32_t)data[off + 6] << 8) | (uint32_t)data[off + 7];
+        link_announce_each_entry(data, len, [](uint32_t key, const uint8_t*, uint32_t esize) {
             ESP_LOGI(TAG, "LINK tx entry %c%c%c%c size=%u",
                      (int)((key >> 24) & 0xff), (int)((key >> 16) & 0xff),
                      (int)((key >> 8) & 0xff), (int)(key & 0xff), (unsigned)esize);
-            off = off + 8 + esize;
-        }
+        });
     }
 
     if (!is_ipv4_multicast_dst(dstip)) return;
@@ -1328,7 +1309,7 @@ extern "C" void wifi_link_multicast_forward(const uint8_t* data, unsigned len, u
     static int s_fwd_log = 0;
     int sent = 0;
     for (int i = 0; i < MAX_AP_STA_IPS; i++) {
-        uint32_t ip = g_ap_sta_ips[i];
+        uint32_t ip = g_ap_stas.ip[i];
         if (ip == AP_STA_IP_SLOT_EMPTY) continue;
         dst.sin_addr.s_addr = ip;
         sendto(g_fwd_sock, data, len, 0, (struct sockaddr*)&dst, sizeof(dst));
@@ -1476,7 +1457,7 @@ static void link_multicast_relay_task(void*) {
         uint32_t sta_ips[MAX_AP_STA_IPS];
         int sta_ip_count = 0;
         for (int i = 0; i < MAX_AP_STA_IPS; i++) {
-            uint32_t sta_ip = g_ap_sta_ips[i];
+            uint32_t sta_ip = g_ap_stas.ip[i];
             if (sta_ip == AP_STA_IP_SLOT_EMPTY || sta_ip == src.sin_addr.s_addr) continue;
             sta_ips[sta_ip_count++] = sta_ip;
         }
@@ -1535,12 +1516,10 @@ void wifi_start_link_relay() {
     wifi_stop_link_relay();
     if (g_relay_task) return;
     g_relay_stop = false;
-    TaskHandle_t relay_task = NULL;
-    if (xTaskCreate(link_multicast_relay_task, "link_relay", 4096, NULL, 5, &relay_task) != pdPASS) {
+    if (xTaskCreate(link_multicast_relay_task, "link_relay", 4096, NULL, 5,
+                    const_cast<TaskHandle_t*>(&g_relay_task)) != pdPASS) {
         ESP_LOGE(TAG, "relay task create failed");
-        return;
     }
-    g_relay_task = relay_task;
 }
 
 static const int AP_SCAN_EVERY_TICKS = 4;
@@ -1818,14 +1797,13 @@ static void wifi_supervisor_task(void* arg) {
                     ESP_LOGW(TAG, "relay still running -- deferring the yield, not tearing down under it");
                     continue;
                 }
+                g_ap_active = false;
                 wifi_close_link_forward();
 #if WIFI_NO_TEARDOWN_ROLE_SWITCH
-                g_ap_active = false;
                 ensure_sta_started();
 #else
                 esp_wifi_stop();
                 g_wifi_started = false;
-                g_ap_active = false;
                 SemaphoreHandle_t ap_lock = ap_netif_lock();
                 xSemaphoreTake(ap_lock, portMAX_DELAY);
                 if (g_ap_netif) {

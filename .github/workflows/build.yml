@@ -208,6 +208,12 @@ jobs:
       - name: Ticker BSSID pin witness
         run: bash tools/ticker-bssid-pin-witness.sh
 
+      - name: Untrusted datagram witness
+        run: bash tools/untrusted-datagram-witness.sh
+
+      - name: WiFi lifecycle witness
+        run: bash tools/wifi-lifecycle-witness.sh
+
       - name: Network MIDI witness
         run: bash tools/network-midi-witness.sh
 
