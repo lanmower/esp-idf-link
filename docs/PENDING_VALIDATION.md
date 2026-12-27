@@ -9,23 +9,11 @@ Phase A / link-peer-mep-relearn:
 - build/link-idf-example.bin | CI build from the pushed SHA | witness: gh run view <build-run-id>
 - /dev/ttyUSB0 | one flash and join verification | witness: esptool Hash of data verified, console peers=1, Pi telemetry synced=true
 
-Phase A / link-measurement-timer-pacing:
-
-- components/link-esp/link/include/ableton/platforms/asio/AsioTimer.hpp | steady-clock timer for 250 ms pings | witness: bash tools/link-measurement-timer-witness.sh
-- components/link-esp/link/include/ableton/platforms/asio/AsioWrapper.hpp | include steady_timer | witness: bash tools/link-measurement-timer-witness.sh
-- components/link-esp/link/include/ableton/discovery/PeerGateway.hpp | steady TimePoint for peer timeouts | witness: bash tools/link-measurement-timer-witness.sh
-- tools/link-measurement-timer-witness.cpp | host compile witness | witness: bash tools/link-measurement-timer-witness.sh
-- tools/link-measurement-timer-parity.py | parity guard that fails on the old clock | witness: bash tools/link-measurement-timer-witness.sh
-- tools/link-measurement-timer-witness.sh | host witness runner | witness: bash tools/link-measurement-timer-witness.sh
-- .github/workflows/build.yml | host-witness step | witness: gh run list --commit <pushed-sha>
-- /dev/ttyUSB0 | one flash and joined-state verification | witness: esptool Hash of data verified, console peers=1, Pi telemetry synced=true
-
-Phase A / link-measurement-esp-timer:
-
-- components/link-esp/link/include/ableton/platforms/asio/AsioTimer.hpp | ESP esp_timer one-shot for 250 ms pings | witness: bash tools/link-measurement-timer-witness.sh
-- tools/link-measurement-timer-parity.py | parity guard that fails on Asio-only timer code | witness: bash tools/link-measurement-timer-witness.sh
-- .github/workflows/build.yml | CI build of the ESP timer branch | witness: gh run view <build-run-id>
-- /dev/ttyUSB0 | one flash and joined-state verification | witness: esptool Hash of data verified, console peers=1, Pi telemetry synced=true
+Superseded by Link 5.0b4 (85aa186): the link-measurement-timer-pacing, link-measurement-esp-timer,
+link-measurement-pacing-250ms and link-measurement-pacing-regression-revert rows changed Link 3.x
+files that the upgrade replaced. 5.0b4 runs asio::steady_timer with 12 x 250 ms retries (Kconfig
+LINK_ESP_MEASUREMENT_RETRIES / _RETRY_MS); tools/link-measurement-timer-witness.sh still runs in CI.
+Ping pacing on a device is not re-measured.
 
 Phase A / live-pot-status:
 
@@ -41,14 +29,6 @@ Phase A / live-pot-status:
 - AGENTS.md | status table updated | witness: bash tools/live-pot-status-witness.sh
 - .github/workflows/build.yml | host-witness step | witness: gh run list --commit <pushed-sha>
 - /dev/ttyUSB0 | one flash and UDP 20813 status verification | witness: esptool Hash of data verified, status JSON pot0/pot1
-
-Phase A / link-measurement-pacing-250ms:
-
-- components/link-esp/link/include/ableton/link/Measurement.hpp | 125 ms retry timer, 250 ms ping cadence, pong-reset retry budget | witness: bash tools/link-measurement-pacing-witness.sh
-
-Phase A / link-measurement-pacing-regression-revert:
-
-- 5fa78fd flashed firmware regressed: 0.286 s/ping vs 0.509 pre-fix, 0.583 s/pong vs 0.524 pre-fix, nodata +93 in 60 s, join ~349.7 s with LRST bounce vs 22.881 s on f748a68; reason = faster ESP pings flood the Pi measurement responder.
 
 Phase A / sidechain-pot-adc-top-clamp:
 
