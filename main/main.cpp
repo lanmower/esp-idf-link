@@ -99,10 +99,13 @@ void tickTask(void *userParam) {
     ESP_LOGI(TAG, "Link init complete");
 
     const int64_t link_init_us = esp_timer_get_time();
+    // Link applies enable() later on its own thread, from the latest value only, so
+    // off followed at once by on does nothing. Stay off long enough for it to see it.
+    static constexpr int64_t LINK_BOUNCE_OFF_US = 500000;
+    int64_t link_reenable_at_us = 0;
     auto bounce_link_session = [&](const char* why) {
         g_link->enable(false);
-        g_link->enable(true);
-        g_link->enableStartStopSync(false);
+        link_reenable_at_us = esp_timer_get_time() + LINK_BOUNCE_OFF_US;
         ESP_LOGW(TAG, "Link session bounce (%s) at %lld ms", why,
                  (long long)((esp_timer_get_time() - link_init_us) / 1000));
     };
@@ -129,6 +132,11 @@ void tickTask(void *userParam) {
         midi_bulk_pump();
         if (link_consume_session_reset())
             bounce_link_session("LRST");
+        if (link_reenable_at_us != 0 && wakeUs >= link_reenable_at_us) {
+            link_reenable_at_us = 0;
+            g_link->enable(true);
+            g_link->enableStartStopSync(false);
+        }
 
         const int64_t captureT0 = esp_timer_get_time();
         const auto time = g_link->clock().micros();
