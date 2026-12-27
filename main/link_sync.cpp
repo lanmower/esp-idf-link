@@ -1,5 +1,6 @@
 #include "link_sync.h"
 #include "io_helpers.h"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <driver/gptimer.h>
@@ -496,6 +497,10 @@ static constexpr bool MIDI_CLOCK_LEAD_COMPENSATION = true;
 static constexpr int64_t METRONOME_FLASH_BEAT_US = 10000;
 static constexpr int64_t METRONOME_FLASH_BAR_US = 25000;
 static int64_t s_clock_lead_us = 0;
+static constexpr int64_t MIDI_CLOCK_REPEAT_GUARD_US = MIDI_CLOCK_LEAD_MAX_US + MIDI_BYTE_TIME_US + LINK_TICK_PERIOD;
+static constexpr int64_t MIDI_TRANSPORT_LEAD_US = 8000;
+static int64_t s_sent_pulse = 0;
+static int64_t s_sent_pulse_us = INT64_MIN / 2;
 
 static int64_t s_evt_fire_us = 0;
 
@@ -523,6 +528,7 @@ static void schedule_next_event(const ableton::Link::SessionState& state) {
                  (long long)(s_next_pulse - dueNow), beatNow);
         s_next_pulse = dueNow;
     }
+    if (s_next_pulse == s_sent_pulse && nowLink - s_sent_pulse_us < MIDI_CLOCK_REPEAT_GUARD_US) s_next_pulse++;
     int64_t due = state.timeAtBeat((double)s_next_pulse / MIDI_PULSES_PER_QUARTER_NOTE, LINK_QUANTUM).count();
     for (int guard = 0; due <= nowLink && guard < MAX_CATCHUP_PULSES_PER_SCHEDULE; guard++) {
         s_next_pulse++;
@@ -561,10 +567,12 @@ static void link_event_cb(void*) {
                 static_cast<uint64_t>(barDownbeat ? METRONOME_FLASH_BAR_US : METRONOME_FLASH_BEAT_US));
         }
     }
-    s_next_pulse++;
+    const int64_t firedPulse = s_next_pulse++;
     if (s_evt_enabled) {
         const uint8_t timing_msg = MIDI_TIMING_CLOCK;
         send_midi_bytes(&timing_msg, 1);
+        s_sent_pulse = firedPulse;
+        s_sent_pulse_us = firedAt;
         schedule_next_event(g_link->captureAppSessionState());
     } else {
         s_next_pulse_valid = false;
@@ -884,7 +892,14 @@ void handle_link_sync(bool& was_connected, int64_t& start_wait_time, bool& force
         ESP_LOGI(TAG_LINK, "Link beat origin shifted -- realign at next phrase boundary");
     }
 
-    QuantumInfo quantumInfo = detectQuantumBoundary(state, time);
+    static std::chrono::microseconds s_transport_time{0};
+    int64_t transportLeadUs = 0;
+    if (s_pending_realign && (state.isPlaying() || force_start)) {
+        const int64_t pulseUs = (int64_t)(MICROS_PER_MINUTE / MIDI_PULSES_PER_QUARTER_NOTE / state.tempo());
+        transportLeadUs = std::min(MIDI_TRANSPORT_LEAD_US, pulseUs * 3 / 4);
+    }
+    s_transport_time = std::max(s_transport_time, time + std::chrono::microseconds(transportLeadUs));
+    QuantumInfo quantumInfo = detectQuantumBoundary(state, s_transport_time);
 
     if (is_connected != was_connected) {
         ESP_LOGI(TAG_LINK, "Link peers changed: %d", g_link->numPeers());

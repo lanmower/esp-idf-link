@@ -160,6 +160,9 @@ jobs:
       - name: Bass loop witness
         run: bash tools/bass-loop-witness.sh
 
+      - name: Device MIDI output simulation (ASan/UBSan, random pads, pots, peers, LTMP)
+        run: bash tools/device-sim-witness.sh 36
+
       - name: Phrase predictability witness
         run: bash tools/phrase-predictability-witness.sh
 

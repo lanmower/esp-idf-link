@@ -24,8 +24,7 @@ Started by `wifi_start_supervisor("ticker")`, runs forever, 2s cadence:
 Emits continuous 24ppqn clock (capped per tick + hard-resync past 24 clocks behind to
 avoid post-stall bursts). SPP + Start/Continue fire ONLY at the 16-bar phrase boundary
 (`PHRASE_BEATS=64`, distinct from `LINK_QUANTUM=16`). Stop + All-Notes-Off (CC123) on
-transport stop / peer loss. See the per-target compatibility table at the top of
-`link_sync.cpp` (KO2, Volca Drum, MicroKorg, Micron, MiniNova, RC-505 MK2).
+transport stop / peer loss.
 
 ## Build Performance Improvement
 - `build.sh`: Changed to incremental builds by default (removed unconditional `rm -rf build`)
