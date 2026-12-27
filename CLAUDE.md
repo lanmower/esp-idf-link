@@ -42,7 +42,7 @@ transport stop / peer loss.
 Always send velocity 0 for note-off. Passing note-on velocity in note-off byte causes stuck notes on RC-505 MK2 and KO2.
 
 ## UART TX Buffer
-`uart_driver_install` uses 256-byte TX ring buffer (not 0). Without it, burst NRPN sends (e.g. `setSidechainPattern` with 12 NRPNs = 108 bytes) would block the FreeRTOS main loop for ~35ms.
+`uart_driver_install` uses 256-byte TX ring buffer (not 0). Without it, burst NRPN sends would block the FreeRTOS main loop for ~35ms.
 
 ---
 

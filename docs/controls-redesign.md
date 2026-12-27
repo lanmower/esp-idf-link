@@ -62,6 +62,6 @@ that pad's double settings. Releasing the pad returns them to the single setting
 
 - Hardware check of the new control map on the board. The host witnesses cover the model and the engine's output,
   not the synths.
-- Closed: the old synth drivers (`synth_mininova.cpp`, `synth_microkorg.cpp`) are no longer in the build.
-  No instance of either was ever created (`g_current_synth` stayed null), so they sent no patch or CC traffic.
+- Closed: the old synth drivers have been removed. No instance of either was ever created, so they sent no
+  patch or CC traffic. Their CC/NRPN facts are in `docs/synth-midi.md`.
 - Whether the Pi's aloop should also carry the loop; the port-4447 phrase message was withdrawn.

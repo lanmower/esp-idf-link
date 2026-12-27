@@ -27,9 +27,6 @@
 
 #include <ableton/Link.hpp>
 
-#include "synth_interface.h"
-#include "types.h"
-
 #define BUZZER GPIO_NUM_13
 #define METRONOME_LED GPIO_NUM_25
 #define LINK_TICK_PERIOD 250
@@ -99,9 +96,6 @@ static_assert(kLogTaskPriority < CONFIG_LINK_ESP_TASK_PRIORITY, "log tasks must 
 constexpr UBaseType_t kLogTaskPriority = 2;
 #endif
 
-enum SynthType { SYNTH_MININOVA, SYNTH_MICROKORG };
-extern SynthType g_synth_type;
-
 extern std::unique_ptr<ableton::Link> g_link;
 
 void link_request_session_reset();
@@ -109,7 +103,5 @@ bool link_consume_session_reset();
 
 extern const uint64_t DOUBLE_TAP_TIME_MS;
 extern const uint64_t HOLD_TIME_MS;
-
-extern SynthInterface* g_current_synth;
 
 #endif

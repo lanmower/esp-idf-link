@@ -106,7 +106,6 @@ docker run --rm \
 - `main/input_handler.cpp` - Touch pad and pot events
 - `main/io_helpers.cpp` - Hardware I/O utilities (ADC, touch, buzzer)
 - `main/wifi_config.cpp` - WiFi mesh AP/STA host election and Link multicast relay
-- `main/synth_*.cpp` - MiniNova and microKORG drivers, never instantiated -- not listed in `main/CMakeLists.txt` SRCS, so not compiled today
 
 ### Docker Configuration
 - `Dockerfile` - Builds image using Espressif official ESP-IDF image
@@ -241,7 +240,6 @@ Declared in `main/CMakeLists.txt` as `REQUIRES`:
 - `esp_netif` - Network interface
 - `esp_event` - Event loop
 - `esp_wifi` - WiFi support
-- `esp_eth` - Ethernet (listed in `REQUIRES`; no Ethernet code in `main/` today)
 - `driver` - Legacy umbrella driver component, kept alongside the split `esp_driver_*` below
 - `log` - Logging
 - `esp_adc` - ADC conversion

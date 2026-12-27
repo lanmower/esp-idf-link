@@ -4,7 +4,6 @@
 #include "input_handler.h"
 #include "state_machine.h"
 #include "bass_engine.h"
-#include "synth_interface.h"
 #include "wifi_config.h"
 #include "esp_log.h"
 #include <stdarg.h>
@@ -15,9 +14,6 @@
 #include "esp_mac.h"
 
 static const char *TAG = "MAIN";
-
-SynthInterface* g_current_synth = nullptr;
-SynthType       g_synth_type    = SYNTH_MININOVA;
 
 const uint64_t DOUBLE_TAP_TIME_MS = 300;
 const uint64_t HOLD_TIME_MS       = 200;

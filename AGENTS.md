@@ -69,7 +69,7 @@ nvs 0x011000, phy_init 0x017000, app0 0x020000, app1 0x1A0000, storage 0x317000 
 unused: nothing mounts or writes it; kept so no offset changes; boards may still hold old clips).
 - Flash (Linux): sudo python3 -m esptool --chip esp32 --port /dev/ttyUSB0 --baud 460800 --before default-reset --after hard-reset write-flash --flash-mode dio 0x1000 bootloader.bin 0x8000 partition-table.bin 0x20000 app.bin, bins from a CI bin commit (git show <sha>:build/...). Check 'Hash of data verified' and the 'MAC:' line; the attached unit changes. Install: sudo pip install --break-system-packages esptool (python 3.14, PEP 668).
 
-Build shape: not in build — synth_mininova.cpp, synth_microkorg.cpp (no .cpp is #included). bass_engine/control_model must stay host-compilable (own headers + <algorithm> <cmath> <cstring>, no ESP-IDF; MinGW needs -D_USE_MATH_DEFINES); tools/bass_loop_witness.cpp extends via tools/hoststub/. .gitattributes pins EOL (7e8dacd: lf shell/py/cmake/csv/sdkconfig/Dockerfile, crlf *.bat *.cmd, binary *.bin *.elf); CRLF shell script dies in Linux CI. CI host-witness runs tools/control-model-witness.sh, tools/bass-loop-witness.sh. No local ESP-IDF needed — GitHub Actions is the toolchain: push -> build ~3-5 min -> green main commits three .bin -> git pull -> flash ~25 s -> console/telemetry, ~6 min/edit; never defer a change for want of a local toolchain; CI publishes no ELF (panic backtraces can't be symbolised).
+Build shape: bass_engine/control_model must stay host-compilable (own headers + <algorithm> <cmath> <cstring>, no ESP-IDF; MinGW needs -D_USE_MATH_DEFINES); tools/bass_loop_witness.cpp extends via tools/hoststub/. .gitattributes pins EOL (7e8dacd: lf shell/py/cmake/csv/sdkconfig/Dockerfile, crlf *.bat *.cmd, binary *.bin *.elf); CRLF shell script dies in Linux CI. CI host-witness runs tools/control-model-witness.sh, tools/bass-loop-witness.sh. No local ESP-IDF needed — GitHub Actions is the toolchain: push -> build ~3-5 min -> green main commits three .bin -> git pull -> flash ~25 s -> console/telemetry, ~6 min/edit; never defer a change for want of a local toolchain; CI publishes no ELF (panic backtraces can't be symbolised).
 
 CI autobump hazard: build.yml commits the three .bin files — records the sha built,
 git reset --hard FETCH_HEAD, restores the .bin files, commits with a 3-path pathspec, up to 5 attempts
@@ -111,7 +111,7 @@ F8 leaves early by the lead, so two transport traps: a re-anchor inside the lead
 ### MIDI DIN compatibility
 
 - send_midi_nrpn = CC99, CC98, CC6, CC38=0, CC101=127, CC100=127; null reset (CC101/100=127) mandatory — later CC6 is misread as NRPN data on MicroKorg/Micron/RC-505 without it.
-- UART uart_driver_install(MIDI_UART, MIDI_UART_RX_BUFFER_BYTES 512, MIDI_UART_TX_BUFFER_BYTES 256, 0, NULL, 0): TX 256 not 0, else a 12-NRPN burst (108 B, setSidechainPattern) blocks the main loop ~35 ms; MIDI_NRPN_BYTE_COUNT=18, assert MIDI_LONGEST_BACK_TO_BACK_NRPN_RUN=7, MIDI_DIN_BAUD_RATE=31250 (320 us/B).
+- UART uart_driver_install(MIDI_UART, MIDI_UART_RX_BUFFER_BYTES 512, MIDI_UART_TX_BUFFER_BYTES 256, 0, NULL, 0): TX 256 not 0, else an NRPN burst blocks the main loop (12 NRPNs once measured ~35 ms); MIDI_NRPN_BYTE_COUNT=18, assert MIDI_LONGEST_BACK_TO_BACK_NRPN_RUN=7, MIDI_DIN_BAUD_RATE=31250 (320 us/B).
 - KO2/RC-505/MicroKorg facts survive only as the NRPN reset rule and the note-off velocity caveat (no per-target table exists).
 
 ## Observing the running mesh
@@ -160,16 +160,11 @@ when touched; ARP read first (lowest press latency). Pots: raw ADC 0-4095 -> MID
 
 ## Constants whose constraint is invisible in the code
 
-- E-Slew (gateESlewForSheer(), synth_mininova.h) is anchored at 104 = kGateESlewDefault, so sheer 0 matches what setSidechainPattern() sends.
-- Gate wet/dry = depth, not 127 - depth: MiniNova CC 91 is wetness, 127 = full Gator (Manual v1.01).
 - main.h asserts LINK_QUANTUM == METRONOME_ACCENT_CYCLE_BEATS: click accent cycle IS quantum — changing one alone breaks build.
 
-## Synth CC/NRPN facts not derivable from the code
+## Synth CC/NRPN facts
 
-- MicroKorg: LFO2 shape CC 75 (kCcLfo2Shape); delay sync CC 13 (kCcDelaySync), 0=off, 1..32.
-- MiniNova: LFO2_SYNC_ENABLE NRPN (MSB 1, LSB 40) is an unconfirmed assumption; deactivateFilter() deliberately omits filter bypass (NRPN 0/60 value 0). Chart main/nrpn_chart.txt (3d42c32).
-- SynthInterface contracts live only in implementations: activateDelay()/activateReverb() = Delay 1/Reverb 1 in FX Slot 1; setFxSlot1Level() CC 91; activateFilter() implicitly LP24; LFO methods assume LFO2 -> Filter1 Freq via Mod Matrix Slot 1.
-- LFO depth bipolar -64..+63 -> 0..127, 64 = zero (unpatchLfoFromFilter() writes 64; two = 64 defaults cutoff/patch depth must stay). Note-off velocity 0 default in all three headers — note-on velocity sticks notes on RC-505 MK2/KO2.
+No synth driver in the tree (removed, never instantiated). docs/synth-midi.md holds the MiniNova/microKORG CC/NRPN facts and docs/mininova-nrpn-chart.txt the full chart; the old MiniNova driver's NRPN numbers partly contradicted it, so take numbers from the chart.
 
 ## ESP-IDF 6.x breaks absorbed, and comment sweep
 

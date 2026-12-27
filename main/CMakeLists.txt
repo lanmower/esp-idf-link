@@ -12,7 +12,6 @@ idf_component_register(SRCS
         esp_netif
         esp_event
         esp_wifi
-        esp_eth
         driver
         log
         freertos
