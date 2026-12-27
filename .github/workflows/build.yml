@@ -208,6 +208,9 @@ jobs:
       - name: Ticker BSSID pin witness
         run: bash tools/ticker-bssid-pin-witness.sh
 
+      - name: Network MIDI witness
+        run: bash tools/network-midi-witness.sh
+
       # components/link-c: unit + simulated-network + clock tests (ASan/UBSan), clang -Weverything
       # for rv32imc, and the library beside a desktop build of official Link on this runner.
       - name: link-c witness

@@ -133,7 +133,7 @@ main/bass_engine.cpp 12 ticks/sixteenth (48/beat) on Link beat. A recorded loop 
 
 ## HTTP clip server (8080) and SPIFFS
 
-main/network_midi.cpp IS in build: network_midi_init() starts esp_http_server on 8080; POST /upload/* -> /spiffs/loops/<name>, GET /info -> {"device_ip":...}, POST /clear deletes *.mid. Invisible at call sites: 4 sockets of 16; SoftAP 8 stations (cfg.ap.max_connection=8 = MAX_AP_STA_IPS), also the forwarder's unicast limit — a 9th associates but gets no Link traffic; WIFI_PS_NONE, don't re-enable. SPIFFS IS mounted (9568578): mount_clip_storage() first, format_if_mount_failed=false. Contract 503 unmounted / 413 over total-used / 400 bad name / 500 incomplete; wildcard one segment re-checked (is_single_clip_name) so / and .. can't escape; /info re-reads IP.
+main/network_midi.cpp IS in build: network_midi_init() starts esp_http_server on 8080; POST /upload/* -> /spiffs/loops/<name>, GET /info -> {"device_ip":...}, POST /clear deletes *.mid. Invisible at call sites: 4 sockets of 16; SoftAP 8 stations (cfg.ap.max_connection=8 = MAX_AP_STA_IPS), also the forwarder's unicast limit — a 9th associates but gets no Link traffic; WIFI_PS_NONE, don't re-enable. SPIFFS IS mounted (9568578): mount_clip_storage() first, format_if_mount_failed=false. Contract 503 unmounted / 413 over total-used / 400 bad name / 500 incomplete; wildcard one segment re-checked (is_single_clip_name) so / and .. can't escape; /info re-reads IP. esp_http_server matches URIs literally unless uri_match_fn = httpd_uri_match_wildcard (without it every /upload/<name> was 404).
 
 ## Wiring
 

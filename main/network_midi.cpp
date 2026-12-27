@@ -33,6 +33,17 @@ static bool is_single_clip_name(const char* name) {
     return strcmp(name, ".") != 0 && strcmp(name, "..") != 0;
 }
 
+static bool is_midi_clip(const char* name) {
+    const size_t length = strlen(name);
+    return length >= 4 && strcmp(name + length - 4, ".mid") == 0;
+}
+
+static esp_err_t reject_unmounted(httpd_req_t* req) {
+    httpd_resp_set_status(req, "503 Service Unavailable");
+    httpd_resp_send(req, "Clip storage not mounted", HTTPD_RESP_USE_STRLEN);
+    return ESP_FAIL;
+}
+
 static esp_err_t upload_abort(httpd_req_t* req, const char* filepath, const char* reason) {
     ESP_LOGE(TAG, "Upload aborted: %s", reason);
     remove(filepath);
@@ -48,15 +59,22 @@ static esp_err_t upload_handler(httpd_req_t* req) {
         filename = req->uri + strlen(kUploadPrefix);
     }
 
-    if (!filename || !is_single_clip_name(filename)) {
+    if (!filename) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Filename required");
         return ESP_FAIL;
     }
 
     char filepath[512];
-    int path_len = snprintf(filepath, sizeof(filepath), "%s/%s", kLoopsDir, filename);
+    int path_len = snprintf(filepath, sizeof(filepath), "%s/%.*s", kLoopsDir,
+                            (int)strcspn(filename, "?#"), filename);
     if (path_len < 0 || path_len >= (int)sizeof(filepath)) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Filename too long");
+        return ESP_FAIL;
+    }
+
+    filename = filepath + strlen(kLoopsDir) + 1;
+    if (!is_single_clip_name(filename)) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Filename required");
         return ESP_FAIL;
     }
 
@@ -69,9 +87,7 @@ static esp_err_t upload_handler(httpd_req_t* req) {
     size_t storage_used = 0;
     if (esp_spiffs_info(kStoragePartition, &storage_total, &storage_used) != ESP_OK) {
         ESP_LOGE(TAG, "Clip storage is not mounted; rejecting upload of %s", filename);
-        httpd_resp_set_status(req, "503 Service Unavailable");
-        httpd_resp_send(req, "Clip storage not mounted", HTTPD_RESP_USE_STRLEN);
-        return ESP_FAIL;
+        return reject_unmounted(req);
     }
 
     size_t storage_free = storage_total > storage_used ? storage_total - storage_used : 0;
@@ -115,7 +131,9 @@ static esp_err_t upload_handler(httpd_req_t* req) {
         received += read;
     }
 
-    fclose(f);
+    if (fclose(f) != 0) {
+        complete = false;
+    }
     delete[] buf;
 
     if (!complete) {
@@ -146,6 +164,10 @@ static esp_err_t info_handler(httpd_req_t* req) {
 static esp_err_t clear_handler(httpd_req_t* req) {
     ESP_LOGI(TAG, "Clearing all MIDI clips from /spiffs/loops/");
 
+    if (!esp_spiffs_mounted(kStoragePartition)) {
+        return reject_unmounted(req);
+    }
+
     DIR* dir = opendir(kLoopsDir);
     if (!dir) {
         httpd_resp_send(req, "Directory not found", HTTPD_RESP_USE_STRLEN);
@@ -156,7 +178,7 @@ static esp_err_t clear_handler(httpd_req_t* req) {
     int deleted = 0;
 
     while ((entry = readdir(dir)) != nullptr) {
-        if (entry->d_type == DT_REG && strstr(entry->d_name, ".mid")) {
+        if (entry->d_type == DT_REG && is_midi_clip(entry->d_name)) {
             char filepath[512];
             int path_len = snprintf(filepath, sizeof(filepath), "%s/%s", kLoopsDir, entry->d_name);
             if (path_len < 0 || path_len >= (int)sizeof(filepath)) {
@@ -239,6 +261,7 @@ void network_midi_init() {
     config.server_port = 8080;
     config.max_uri_handlers = 8;
     config.max_open_sockets = 4;
+    config.uri_match_fn = httpd_uri_match_wildcard;
 
     if (httpd_start(&g_server, &config) != ESP_OK) {
         ESP_LOGE(TAG, "Failed to start HTTP server");
