@@ -120,7 +120,14 @@ with Live on it, works as is.
 - One measurement at a time. Link measures every session at once.
 - A measurement fails after `LC_MEAS_RETRIES` (12) pings unanswered in a row, 250 ms apart.
   Link allows 5 in total at 50 ms, which a lossy radio exhausts before the 100 data points:
-  the host witness joins at 20% loss.
+  the host witness joins at 20% loss. It also fails after `LC_MEAS_PONGS` (204) pongs without
+  completing, so a peer whose pongs carry no usable time can't hold the measurement.
+- A full session table drops a session whose peers have all gone. A due re-measurement of the
+  own session goes before other sessions, since there is only one measurement.
+- The node id mixes the seed with the time of `lc_enable`, and a founder that finds a peer
+  already in its new session (from before a reboot) takes another id.
+- A beat past 2^51 micro-beats isn't carried into a newly founded session: official Link
+  rejects values past 2^52.
 - Start/stop sync works when enabled. Link Audio and arrangement timelines are not
   implemented; peers that use them still join.
 - The beat API is the session's (`lc_beat_at`), not a per-app client timeline. Its phase is the
@@ -130,6 +137,6 @@ with Live on it, works as is.
 
 | Witness | What it shows |
 |---|---|
-| `tools/link-c-witness.sh` (CI host-witness) | `tools/link_c_test.c` under ASan + UBSan (27 checks): the alive message byte-identical to official Link 5.0b4's golden output; arithmetic against 128-bit references; three nodes with clocks seconds apart join one session (the oldest wins); tempo, re-measurement, partition and heal, ByeBye, 20% loss with 4 ms jitter, start/stop sync, 300,000 malformed datagrams; the clock: 2880 pulses a minute each within 29 µs of exact, Start on the bar after SPP, tempo change, jumps both ways, stall, Stop. Then clang `-Weverything` for rv32imc. Then the library beside official Link on the runner: phase median +0.001 ms (5-95% within ±0.02 ms), tempo both ways. |
+| `tools/link-c-witness.sh` (CI host-witness) | `tools/link_c_test.c` under ASan + UBSan (38 checks): the alive message byte-identical to official Link 5.0b4's golden output; arithmetic against 128-bit references; three nodes with clocks seconds apart join one session (the oldest wins); tempo, re-measurement, partition and heal, ByeBye, 20% loss with 4 ms jitter, start/stop sync, 300,000 malformed datagrams, hostile values and floods, a rebooted founder; the clock: 2880 pulses a minute each within 29 µs of exact, Start on the bar after SPP, tempo change, jumps both ways, stall, Stop. Then clang `-Weverything` for rv32imc. Then the library beside official Link on the runner: phase median +0.001 ms (5-95% within ±0.02 ms), tempo both ways. |
 | `tools/link-c-target-witness.sh` (CI qemu-link-witness) | Xtensa and RISC-V builds need no 64-bit division or floating-point helper; code size. |
 | `tools/qemu-link-mesh-witness.sh` (CI) | Five peers from four implementations (two emulated ESP32s, official Link, `link-c`, fm1-base's port) see each other, agree on phase and follow a tempo from any of them. |
