@@ -32,6 +32,7 @@ inline const char* esp_err_to_name(esp_err_t) { return "err"; }
 
 #define IRAM_ATTR
 typedef int BaseType_t;
+typedef unsigned int UBaseType_t;
 typedef void* TaskHandle_t;
 typedef uint32_t TickType_t;
 #define pdTRUE 1

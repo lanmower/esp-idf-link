@@ -11,7 +11,7 @@ for header in driver/gptimer.h driver/gpio.h driver/uart.h driver/ledc.h driver/
     esp_adc/adc_oneshot.h esp_adc/adc_cali.h esp_adc/adc_cali_scheme.h esp_event.h esp_err.h \
     freertos/FreeRTOS.h freertos/semphr.h freertos/task.h esp_log.h nvs_flash.h esp_netif.h \
     esp_netif_net_stack.h esp_wifi.h protocol_examples_common.h esp_timer.h esp_rom_sys.h \
-    esp_heap_caps.h esp_system.h soc/rtc.h lwip/netif.h; do
+    esp_heap_caps.h esp_system.h soc/rtc.h lwip/netif.h sdkconfig.h; do
     mkdir -p "$tmp/stub/$(dirname "$header")"
     echo '#include "sim_esp.h"' > "$tmp/stub/$header"
 done
