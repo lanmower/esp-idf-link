@@ -5,7 +5,6 @@
 #include "state_machine.h"
 #include "bass_engine.h"
 #include "synth_interface.h"
-#include "synth_mininova.h"
 #include "network_midi.h"
 #include "wifi_config.h"
 #include "esp_log.h"

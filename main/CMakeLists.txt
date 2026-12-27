@@ -3,8 +3,6 @@ idf_component_register(SRCS
     "link_sync.cpp"
     "io_helpers.cpp"
     "input_handler.cpp"
-    "synth_mininova.cpp"
-    "synth_microkorg.cpp"
     "state_machine.cpp"
     "bass_engine.cpp"
     "control_model.cpp"
