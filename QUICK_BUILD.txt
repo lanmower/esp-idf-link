@@ -39,11 +39,17 @@ INTERACTIVE SHELL IN CONTAINER:
 FLASH WITHOUT A LOCAL BUILD (no Docker needed):
   CI builds every push and, on a green main, commits build/link-idf-example.bin,
   build/bootloader/bootloader.bin and build/partition_table/partition-table.bin
-  to the branch. A clean clone carries flashable images already:
-    node flash-ticker.js COM3
+  to the branch. A clean clone carries flashable images already (needs
+  esptool 5 or later on the host):
+    node flash-ticker.js COM3        # Windows
+    bash flash.sh /dev/ttyUSB0       # Linux / WSL2
+
+  A local build overwrites those tracked images: git checkout -- build/ before
+  the next git pull.
 
 CLEAN BUILD:
-  bash build.sh clean
+  bash build.sh clean    # also renames sdkconfig to sdkconfig.old, so that
+                         # changes in sdkconfig.defaults take effect
 
 FULL DOCKER IMAGE REBUILD:
   docker build --no-cache -t esp-idf-link .
@@ -51,7 +57,7 @@ FULL DOCKER IMAGE REBUILD:
 
 BUILD ARGUMENTS:
   bash build.sh          # incremental
-  bash build.sh clean    # rm -rf build/ first
+  bash build.sh clean    # remove build/ and sdkconfig first
   # build/ is hardcoded -- build.sh accepts no BUILD_DIR override
   # override the image with IMAGE_NAME=... IMAGE_TAG=... bash build.sh
 

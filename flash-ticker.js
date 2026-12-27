@@ -58,7 +58,8 @@ const args = ['-m', 'esptool', '--chip', 'esp32', '--port', port, '--baud', '921
 for (const [addr, file] of images) args.push(addr, file);
 
 console.log(`flashing ${port}: ${images.map(([a, f]) => `${a} ${path.basename(f)}`).join('   ')}`);
-const r = spawnSync('python', args, { stdio: 'inherit' });
+const python = process.platform === 'win32' ? 'python' : 'python3';
+const r = spawnSync(python, args, { stdio: 'inherit' });
 if (r.status !== 0) {
   console.error('esptool failed -- if it cannot connect, hold IO0 (BOOT) while it starts');
   process.exit(r.status === null ? 1 : r.status);

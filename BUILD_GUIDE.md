@@ -23,7 +23,8 @@ This script will:
 bash build.sh
 ```
 
-Build artifacts will be created in `build/` directory.
+Build artifacts will be created in `build/` directory. Three of them are tracked in
+git (CI commits them), so run `git checkout -- build/` before the next `git pull`.
 
 ## Using Docker Directly
 
@@ -86,7 +87,8 @@ docker run --rm \
 .
 ├── main/                    # Main application source code
 ├── components/              # ESP-IDF components
-│   ├── link-esp/           # Ableton Link integration
+│   ├── link-esp/           # Ableton Link 5.0b4 integration
+│   ├── link-c/             # Portable C Link for other devices (not in this firmware)
 │   └── ...
 ├── Dockerfile              # Docker build configuration
 ├── docker-compose.yml      # Docker Compose configuration (hangs on WSL2 -- see Troubleshooting)
@@ -99,6 +101,9 @@ docker run --rm \
 
 ### Main Application Files
 - `main/main.cpp` - Main entry point
+- `main/link_sync.cpp` - Link session, MIDI clock and SPP, UDP protocols
+- `main/bass_engine.cpp`, `main/control_model.cpp`, `main/state_machine.cpp` - Bass sequencer and pad/pot mapping
+- `main/input_handler.cpp` - Touch pad and pot events
 - `main/io_helpers.cpp` - Hardware I/O utilities (ADC, touch, buzzer)
 - `main/wifi_config.cpp` - WiFi mesh AP/STA host election and Link multicast relay
 - `main/synth_*.cpp` - Synthesizer drivers -- not listed in `main/CMakeLists.txt` SRCS, so not compiled today
@@ -189,6 +194,10 @@ sudo usermod -a -G dialout $USER
 docker build --no-cache -t esp-idf-link .
 ```
 
+### A changed default has no effect
+`sdkconfig` (generated, not tracked) overrides `sdkconfig.defaults` for every option it
+already holds. Run `bash build.sh clean`; `build.sh` warns when the defaults are newer.
+
 ### Slow Docker on WSL2
 WSL2 Docker performance accessing Windows filesystem is slower. To improve:
 1. Keep project source in Linux filesystem (`/home/user/...` not `/mnt/c/...`)
@@ -220,9 +229,9 @@ Optimization is deliberately not uniform, and the two files that set it disagree
 | `-Wl,--gc-sections` | Garbage collect unused sections | `main/CMakeLists.txt` `target_link_options` |
 
 C++ standard: `main/CMakeLists.txt` sets `CXX_STANDARD 17` on `__idf_main`, but the compile
-line recorded in `build/compile_commands.json` carries `-std=gnu++26` and no `-std=gnu++17`,
-so ESP-IDF's own default is what actually reaches the compiler. Treat 17 as the declared
-intent, not as the built standard.
+line recorded in `build/compile_commands.json` carries `-std=gnu++17` followed by ESP-IDF's
+own `-std=gnu++26`, and the last one wins. Treat 17 as the declared intent, not as the
+built standard.
 
 ## Component Dependencies
 
@@ -248,7 +257,10 @@ Declared as `PRIV_REQUIRES` (private to `main`, not propagated to anything that 
 - `esp_driver_ledc` - Buzzer PWM
 
 ### Local components
-- `link-esp` - Ableton Link integration (`components/link-esp`)
+- `link-esp` - Ableton Link integration (`components/link-esp`); `sdkconfig.defaults`
+  turns on its send and diagnostic hooks, which `main/wifi_config.cpp` requires
+- `espressif__asio`, `asio_patch` - the Asio that Link compiles against
+- `link-c` - standalone C library, not used by this firmware
 
 ### Third-party
 - `protocol_examples_common` - Common protocol examples
@@ -258,8 +270,8 @@ Declared as `PRIV_REQUIRES` (private to `main`, not propagated to anything that 
 The binary can be flashed to an ESP32 using:
 
 ```bash
-# Using bash script
-bash build.sh  # Builds in build/ directory
+# Using bash script (needs esptool 5 on the host)
+bash flash.sh /dev/ttyUSB0
 
 # Using raw docker (not docker-compose -- see Troubleshooting)
 docker run --rm --device=/dev/ttyUSB0 -v $(pwd):/project -w /project esp-idf-link bash -c \
@@ -289,12 +301,12 @@ It stays in `partitions_large.csv` so that no offset changes.
 ## Clean Build
 
 ```bash
-# Remove build artifacts
-rm -rf build/
-
-# Rebuild
-bash build.sh
+bash build.sh clean
 ```
+
+This removes `build/` and renames `sdkconfig` to `sdkconfig.old`. A kept `sdkconfig`
+holds its old values even after `sdkconfig.defaults` changes, so removing `build/` alone
+does not apply a new default.
 
 ## Additional Resources
 

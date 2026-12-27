@@ -4,12 +4,16 @@ A MIDI synthesizer controller firmware for ESP32 with Ableton Link synchronizati
 
 ## Quick Build & Flash
 
-**Requirements**: Docker and a USB cable for flashing.
+**Requirements**: Docker to build, and a USB cable for flashing. The flash scripts
+below run on the host and need esptool 5 or later (`pip install "esptool>=5"`).
 
 ```bash
 bash setup.sh
 bash build.sh
 ```
+
+`build.sh` writes into `build/`, over the three CI images that git tracks there, so
+run `git checkout -- build/` before the next `git pull`.
 
 ### Flash from Windows
 
@@ -17,7 +21,8 @@ bash build.sh
 node flash-ticker.js COM3
 ```
 
-`flash-ticker.js` drives a real COM port and needs the BOOT/IO0 button held.
+`flash-ticker.js` drives a real COM port through `python -m esptool` and needs the
+BOOT/IO0 button held.
 
 ```bash
 python tools/flash-usbip.py
@@ -34,10 +39,15 @@ docker run --rm --device=/dev/ttyUSB0 -v "$(pwd)":/project -w /project \
   bash -c "source /opt/esp/idf/export.sh && idf.py -p /dev/ttyUSB0 flash"
 ```
 
-`bash flash.sh` is the current WSL2/Linux script route: it auto-detects
-`/dev/ttyUSB*`, derives the app offset from the built partition table, and
-runs the user-installed esptool under a PYTHONPATH override. It needs sudo
-for the serial device.
+`bash flash.sh [port]` flashes what is in `build/` without Docker: it takes the
+first `/dev/ttyUSB*` or `/dev/ttyACM*` when no port is given, derives the app
+offset from the built partition table, and runs `python3 -m esptool` with your
+user site-packages first (so a `pip install --user` esptool wins over an old
+system one). It uses sudo only when you cannot open the port yourself. Run it as
+your own user, not under sudo.
+
+The `docker run` form above compiles first when `build/` holds no CMake cache, as in
+a fresh clone.
 
 Do not use `docker-compose run --rm flash`. Compose builds on this project's
 WSL2 + Docker Desktop setup have been observed to hang indefinitely (>30 min)
@@ -85,7 +95,8 @@ General Operation
   Releasing the pad ends the touch; the last value stays as the fallback for
   steps never recorded.
 - Two pads held: fill (`MARK_ADD` on each step passed). Three pads held:
-  unfill (`MARK_REMOVE`). Four pads held at once: `resetAll()` clears every
+  unfill (`MARK_REMOVE`). Both also record the two dial settings in use for as
+  long as the pads stay down. Four pads held at once: `resetAll()` clears every
   recording and fill mark, restores every setting's baseline/default,
   releases active notes and stops the sequencer.
 - The loop window setting (pad 3 double-tap, pot 0) chooses one or two bars
@@ -104,12 +115,15 @@ labels them 1-4.
 | 3 | trance-gate series / octave | loop window / chromatic aberration |
 
 Potentiometer Behaviour Detail
-- Smoothing: Uses Exponential Moving Average (EMA) for smoothness.
-- Jitter Rejection: Uses a secondary, slower EMA to establish a "stable center". Movement is only registered if the primary smoothed value deviates significantly from this stable center, preventing noise from causing parameter changes while allowing slow, deliberate movements.
+- Smoothing: an exponential moving average of the raw ADC reading (alpha 0.08),
+  scaled to 0-127.
+- Jitter rejection: a second, slower average (alpha 0.01) gives a "stable centre".
+  A new value is reported when it differs from the last reported one by 2 or more,
+  or by any amount once it is more than 3 away from that centre.
 
 ## Network ports
 
-All ports are UDP. The Ableton Link discovery group is `224.76.78.75`. Each
+The ports in this table are all UDP. The Ableton Link discovery group is `224.76.78.75`. Each
 port carries exactly one protocol, so a request/reply poll can never be read
 as a beat message.
 

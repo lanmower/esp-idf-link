@@ -31,15 +31,16 @@ it (115200 -> 72 s, 460800 -> 19 s; 921600 dies, PRD `flash-ticker-js-921600-unm
 that hyphenated name via `importlib.util.spec_from_file_location`.
 
 **WSL2 / CH340 host setup (Windows box)**: CH340 is seen by the kernel but no `/dev/ttyUSB*` node appears
-until `ch341` loads: `/etc/modprobe.d/wsl-ch340.conf` loads `usbserial` + `ch341`; `sudo modprobe ch341`
-before first use. `flash.sh` auto-detects `/dev/ttyUSB*`, needs sudo, and runs
-`python3.12 /home/user/.local/bin/esptool` with a PYTHONPATH override (system
-esptool 4.7.0 lacks `stub_flasher_32.json`; the `esptool` binary ignores
-PYTHONPATH). It derives the app offset from the built partition table with
-`app_offset()` instead of hardcoding it.
+until `ch341` loads (it pulls in `usbserial`): `sudo modprobe ch341`, or a line `ch341` in
+`/etc/modules-load.d/ch340.conf` to load it at boot. `flash.sh` auto-detects `/dev/ttyUSB*` and
+`/dev/ttyACM*`, uses sudo only when the port is not writable, and runs
+`python3 -m esptool` with your user site-packages on PYTHONPATH, so a
+`pip install --user` esptool 5 wins over an old system one (system
+esptool 4.7.0 lacks `stub_flasher_32.json`). It derives the app offset from the built
+partition table with `app_offset()` instead of hardcoding it.
 
-**Build performance**: `build.sh` is incremental by default; `./build.sh clean` for a full rebuild; Docker
-layer caching makes code-only changes 10-100x faster. **WSL2 Docker is broken**: `docker compose` build hangs
+**Build performance**: `build.sh` is incremental by default; `./build.sh clean` removes `build/` and
+moves `sdkconfig` aside for a full rebuild. **WSL2 Docker is broken**: `docker compose` build hangs
 >30 min, bare `docker run` hangs (3 min timeout) when only sources change — root cause unknown. Workaround:
 pre-built binary, iterate over serial.
 
