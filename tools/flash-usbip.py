@@ -221,7 +221,7 @@ def main():
         if "boot:" in l or "MAIN:" in l or "WIFI:" in l:
             print("  | %s" % l.strip()[:76], flush=True)
     port.close()
-    return 0
+    return 0 if flashed else 1
 
 
 if __name__ == "__main__":

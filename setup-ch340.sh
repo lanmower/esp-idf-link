@@ -22,8 +22,8 @@ if ls /dev/ttyUSB* 2>/dev/null | grep -q .; then
     ls -la /dev/ttyUSB*
 
     echo ""
-    echo "To make this permanent, add to /etc/modprobe.d/wsl-ch340.conf:"
-    echo "  install usbserial /sbin/modprobe --ignore-install usbserial && /sbin/modprobe ch341"
+    echo "To load the driver at every boot (WSL with systemd):"
+    echo "  echo ch341 | sudo tee /etc/modules-load.d/ch340.conf"
     echo ""
     exit 0
 fi
